@@ -11,7 +11,26 @@ const Game = {
   selection: null,      // { kind: 'unit'|'building', id }
   placingBuilding: null, // Baustellentyp ('barracks', ...) während Platzierung
   statusMsg: '',
+  camera: { x: 0, y: 0 },
 };
+
+const VIEWPORT = { w: 960, h: 624 };
+const CAMERA_SPEED = 620; // Pixel/Sekunde beim Scrollen
+const keysPressed = new Set();
+
+function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
+
+function clampCamera() {
+  const mapPixelW = CONFIG.MAP_W * CONFIG.TILE, mapPixelH = CONFIG.MAP_H * CONFIG.TILE;
+  Game.camera.x = clamp(Game.camera.x, 0, Math.max(0, mapPixelW - VIEWPORT.w));
+  Game.camera.y = clamp(Game.camera.y, 0, Math.max(0, mapPixelH - VIEWPORT.h));
+}
+
+function centerCameraOn(x, y) {
+  Game.camera.x = x - VIEWPORT.w / 2;
+  Game.camera.y = y - VIEWPORT.h / 2;
+  clampCamera();
+}
 
 // -------------------- DOM --------------------
 const el = sel => document.querySelector(sel);
@@ -105,6 +124,8 @@ function startGame(players) {
   Net.onState = (state) => { Game.state = state; refreshCommandPanel(); };
   Net.onGameOver = () => endGame();
   enterGameScreen();
+  const ownTh = Object.values(Game.state.buildings).find(b => b.ownerId === Game.localPlayerId && b.type === 'townhall');
+  if (ownTh) centerCameraOn(ownTh.x, ownTh.y);
 }
 
 function endGame() {
@@ -120,8 +141,8 @@ el('#btn-rematch').addEventListener('click', () => location.reload());
 function enterGameScreen() {
   showScreen('game');
   Game.canvas = el('#game-canvas');
-  Game.canvas.width = CONFIG.MAP_W * CONFIG.TILE;
-  Game.canvas.height = CONFIG.MAP_H * CONFIG.TILE;
+  Game.canvas.width = VIEWPORT.w;
+  Game.canvas.height = VIEWPORT.h;
   Game.ctx = Game.canvas.getContext('2d');
   setupInput();
   requestAnimationFrame(renderLoop);
@@ -132,7 +153,7 @@ function canvasCoords(evt) {
   const rect = Game.canvas.getBoundingClientRect();
   const scaleX = Game.canvas.width / rect.width;
   const scaleY = Game.canvas.height / rect.height;
-  return { x: (evt.clientX - rect.left) * scaleX, y: (evt.clientY - rect.top) * scaleY };
+  return { x: (evt.clientX - rect.left) * scaleX + Game.camera.x, y: (evt.clientY - rect.top) * scaleY + Game.camera.y };
 }
 
 function setupInput() {
@@ -146,6 +167,8 @@ function setupInput() {
 
   window.addEventListener('keydown', e => {
     if (e.key === 'Escape') { cancelPlacement(); return; }
+    const k = e.key.toLowerCase();
+    if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'w', 'a', 's', 'd'].includes(k)) keysPressed.add(k);
     if (Game.selection && Game.selection.kind === 'unit') {
       const u = Game.state.units[Game.selection.id];
       if (u && u.kind === 'hero') {
@@ -155,6 +178,7 @@ function setupInput() {
       }
     }
   });
+  window.addEventListener('keyup', e => { keysPressed.delete(e.key.toLowerCase()); });
 }
 
 function cancelPlacement() {
@@ -230,10 +254,29 @@ function useAbility(abilityId) {
 
 // -------------------- Render-Loop --------------------
 
-function renderLoop() {
+let lastFrameTime = null;
+
+function updateCamera(dt) {
+  let dx = 0, dy = 0;
+  if (keysPressed.has('arrowleft') || keysPressed.has('a')) dx -= 1;
+  if (keysPressed.has('arrowright') || keysPressed.has('d')) dx += 1;
+  if (keysPressed.has('arrowup') || keysPressed.has('w')) dy -= 1;
+  if (keysPressed.has('arrowdown') || keysPressed.has('s')) dy += 1;
+  if (!dx && !dy) return;
+  const len = Math.hypot(dx, dy) || 1;
+  Game.camera.x += (dx / len) * CAMERA_SPEED * dt;
+  Game.camera.y += (dy / len) * CAMERA_SPEED * dt;
+  clampCamera();
+}
+
+function renderLoop(ts) {
+  if (lastFrameTime == null) lastFrameTime = ts;
+  const dt = Math.min(0.05, (ts - lastFrameTime) / 1000);
+  lastFrameTime = ts;
+  updateCamera(dt);
   if (Game.state) {
     const hoverTarget = Game._lastMouse ? monsterAt(Game.state, Game._lastMouse.x, Game._lastMouse.y)?.id : null;
-    renderGame(Game.ctx, Game.state, Game.localPlayerId, hoverTarget, Game.selection);
+    renderGame(Game.ctx, Game.state, Game.localPlayerId, hoverTarget, Game.selection, Game.camera);
   }
   requestAnimationFrame(renderLoop);
 }

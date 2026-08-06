@@ -9,8 +9,8 @@
 
 const CONFIG = {
   TILE: 24,
-  MAP_W: 40,
-  MAP_H: 26,
+  MAP_W: 90,
+  MAP_H: 58,
   TICK_MS: 100,
   MAX_PLAYERS: 4,
 
@@ -22,23 +22,23 @@ const CONFIG = {
   PLAYER_NAMES: ['Blau', 'Rot', 'Grün', 'Lila'],
 
   SPAWN_POINTS: [
-    { x: 4, y: 4 },
-    { x: 36, y: 4 },
-    { x: 4, y: 22 },
-    { x: 36, y: 22 },
+    { x: 9, y: 9 },
+    { x: 81, y: 9 },
+    { x: 9, y: 49 },
+    { x: 81, y: 49 },
   ],
 
   GOLD_MINES: [
-    { x: 10, y: 4 }, { x: 30, y: 4 },
-    { x: 10, y: 22 }, { x: 30, y: 22 },
+    { x: 23, y: 9 }, { x: 68, y: 9 },
+    { x: 23, y: 49 }, { x: 68, y: 49 },
   ],
   GOLD_MINE_AMOUNT: 8000,
 
   FOREST_CLUSTERS: [
-    { x: 4, y: 10, trees: 7 },
-    { x: 36, y: 10, trees: 7 },
-    { x: 4, y: 16, trees: 7 },
-    { x: 36, y: 16, trees: 7 },
+    { x: 9, y: 22, trees: 7 },
+    { x: 81, y: 22, trees: 7 },
+    { x: 9, y: 36, trees: 7 },
+    { x: 81, y: 36, trees: 7 },
   ],
   TREE_AMOUNT: 350,
 
@@ -91,16 +91,16 @@ const CONFIG = {
   },
 
   CAMPS: [
-    { type: 'wolf', x: 14, y: 8, count: 3, respawn: 9 },
-    { type: 'wolf', x: 26, y: 8, count: 3, respawn: 9 },
-    { type: 'wolf', x: 14, y: 18, count: 3, respawn: 9 },
-    { type: 'wolf', x: 26, y: 18, count: 3, respawn: 9 },
-    { type: 'troll', x: 20, y: 6, count: 2, respawn: 17 },
-    { type: 'troll', x: 20, y: 20, count: 2, respawn: 17 },
-    { type: 'ogre', x: 12, y: 13, count: 2, respawn: 26 },
-    { type: 'ogre', x: 28, y: 13, count: 2, respawn: 26 },
+    { type: 'wolf', x: 32, y: 18, count: 3, respawn: 9 },
+    { type: 'wolf', x: 59, y: 18, count: 3, respawn: 9 },
+    { type: 'wolf', x: 32, y: 40, count: 3, respawn: 9 },
+    { type: 'wolf', x: 59, y: 40, count: 3, respawn: 9 },
+    { type: 'troll', x: 45, y: 13, count: 2, respawn: 17 },
+    { type: 'troll', x: 45, y: 45, count: 2, respawn: 17 },
+    { type: 'ogre', x: 27, y: 29, count: 2, respawn: 26 },
+    { type: 'ogre', x: 63, y: 29, count: 2, respawn: 26 },
   ],
-  BOSS_LAIR: { x: 20, y: 13 },
+  BOSS_LAIR: { x: 45, y: 29 },
 };
 
 let nextEntityId = 1;
@@ -640,14 +640,27 @@ function simulateMonster(state, m, dt) {
 
 // ---------------- Rendering (jeder Client ruft das auf) ----------------
 
-function renderGame(ctx, state, localPlayerId, hoverTarget, selection) {
+function renderGame(ctx, state, localPlayerId, hoverTarget, selection, camera) {
+  const cam = camera || { x: 0, y: 0 };
+  const viewW = ctx.canvas.width, viewH = ctx.canvas.height;
+
+  ctx.save();
+  ctx.fillStyle = '#161f10';
+  ctx.fillRect(0, 0, viewW, viewH);
+  ctx.translate(-cam.x, -cam.y);
+
   const W = CONFIG.MAP_W * CONFIG.TILE, H = CONFIG.MAP_H * CONFIG.TILE;
-  ctx.clearRect(0, 0, W, H);
   ctx.fillStyle = '#2e3a22';
   ctx.fillRect(0, 0, W, H);
+
+  // Nur die im Sichtfenster liegenden Gitterlinien zeichnen (Karte kann sehr groß sein)
+  const tileMinX = Math.max(0, Math.floor(cam.x / CONFIG.TILE) - 1);
+  const tileMaxX = Math.min(CONFIG.MAP_W, Math.ceil((cam.x + viewW) / CONFIG.TILE) + 1);
+  const tileMinY = Math.max(0, Math.floor(cam.y / CONFIG.TILE) - 1);
+  const tileMaxY = Math.min(CONFIG.MAP_H, Math.ceil((cam.y + viewH) / CONFIG.TILE) + 1);
   ctx.strokeStyle = 'rgba(0,0,0,0.07)';
-  for (let x = 0; x <= CONFIG.MAP_W; x++) { ctx.beginPath(); ctx.moveTo(x * CONFIG.TILE, 0); ctx.lineTo(x * CONFIG.TILE, H); ctx.stroke(); }
-  for (let y = 0; y <= CONFIG.MAP_H; y++) { ctx.beginPath(); ctx.moveTo(0, y * CONFIG.TILE); ctx.lineTo(W, y * CONFIG.TILE); ctx.stroke(); }
+  for (let x = tileMinX; x <= tileMaxX; x++) { ctx.beginPath(); ctx.moveTo(x * CONFIG.TILE, tileMinY * CONFIG.TILE); ctx.lineTo(x * CONFIG.TILE, tileMaxY * CONFIG.TILE); ctx.stroke(); }
+  for (let y = tileMinY; y <= tileMaxY; y++) { ctx.beginPath(); ctx.moveTo(tileMinX * CONFIG.TILE, y * CONFIG.TILE); ctx.lineTo(tileMaxX * CONFIG.TILE, y * CONFIG.TILE); ctx.stroke(); }
 
   for (const id in state.resourceNodes) {
     const r = state.resourceNodes[id];
@@ -725,6 +738,7 @@ function renderGame(ctx, state, localPlayerId, hoverTarget, selection) {
   }
 
   ctx.textAlign = 'left';
+  ctx.restore();
 }
 
 function drawHpBar(ctx, cx, y, width, hp, maxHp) {
