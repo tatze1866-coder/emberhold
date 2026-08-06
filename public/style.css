@@ -190,7 +190,7 @@ html, body {
 #player-list .swatch { width: 10px; height: 10px; border-radius: 2px; flex-shrink: 0; }
 
 /* ---------------- Game ---------------- */
-#game-screen { flex-direction: column; padding: 0; background: var(--bg-deep); }
+#game-screen { flex-direction: column; align-items: stretch; justify-content: flex-start; padding: 0; background: var(--bg-deep); }
 
 #hud-top {
   width: 100%;
@@ -228,12 +228,21 @@ html, body {
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--p2); }
 .dot.bad { background: var(--danger); }
 
-.canvas-wrap { position: relative; margin: 10px auto; }
+.canvas-wrap {
+  position: relative;
+  margin: 0;
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+}
 #game-canvas {
   display: block;
+  width: 100%;
+  height: 100%;
   background: #2e3a22;
-  border: 2px solid var(--border-gold);
-  border-radius: 2px;
+  border: none;
   cursor: crosshair;
 }
 

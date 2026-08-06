@@ -18,8 +18,8 @@ const CONFIG = {
   START_WOOD: 100,
   START_PEASANTS: 3,
 
-  PLAYER_COLORS: ['#3f8fd6', '#c94838', '#4bb56b', '#b57ce0'],
-  PLAYER_NAMES: ['Blau', 'Rot', 'Grün', 'Lila'],
+  PLAYER_COLORS: ['#3f8fd6', '#c94838', '#b57ce0', '#e0a83a'],
+  PLAYER_NAMES: ['Blau', 'Rot', 'Lila', 'Gelb'],
 
   SPAWN_POINTS: [
     { x: 9, y: 9 },
@@ -662,16 +662,22 @@ function renderGame(ctx, state, localPlayerId, hoverTarget, selection, camera) {
   for (let x = tileMinX; x <= tileMaxX; x++) { ctx.beginPath(); ctx.moveTo(x * CONFIG.TILE, tileMinY * CONFIG.TILE); ctx.lineTo(x * CONFIG.TILE, tileMaxY * CONFIG.TILE); ctx.stroke(); }
   for (let y = tileMinY; y <= tileMaxY; y++) { ctx.beginPath(); ctx.moveTo(tileMinX * CONFIG.TILE, y * CONFIG.TILE); ctx.lineTo(tileMaxX * CONFIG.TILE, y * CONFIG.TILE); ctx.stroke(); }
 
+  const hasSprites = typeof Sprites !== 'undefined';
+
   for (const id in state.resourceNodes) {
     const r = state.resourceNodes[id];
     if (r.type === 'gold') {
-      ctx.fillStyle = '#d4a83a';
-      ctx.beginPath(); ctx.arc(r.x, r.y, 13, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#7a5c1c'; ctx.lineWidth = 2; ctx.stroke();
+      if (!(hasSprites && Sprites.drawGold(ctx, r.x, r.y))) {
+        ctx.fillStyle = '#d4a83a';
+        ctx.beginPath(); ctx.arc(r.x, r.y, 13, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#7a5c1c'; ctx.lineWidth = 2; ctx.stroke();
+      }
     } else {
-      ctx.fillStyle = '#355c2a';
-      ctx.beginPath(); ctx.arc(r.x, r.y, 9, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#1f3a18'; ctx.lineWidth = 1.5; ctx.stroke();
+      if (!(hasSprites && Sprites.drawTree(ctx, r.x, r.y, id))) {
+        ctx.fillStyle = '#355c2a';
+        ctx.beginPath(); ctx.arc(r.x, r.y, 9, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#1f3a18'; ctx.lineWidth = 1.5; ctx.stroke();
+      }
     }
   }
 
@@ -681,23 +687,33 @@ function renderGame(ctx, state, localPlayerId, hoverTarget, selection, camera) {
 
   for (const id in state.buildings) {
     const b = state.buildings[id];
-    const color = CONFIG.PLAYER_COLORS[state.players[b.ownerId]?.colorIndex ?? 0];
+    const colorIndex = state.players[b.ownerId]?.colorIndex ?? 0;
+    const color = CONFIG.PLAYER_COLORS[colorIndex];
     const r = buildingRadius(b);
     const isSelected = selection && selection.kind === 'building' && selection.id === b.id;
     ctx.globalAlpha = b.buildProgress < 1 ? 0.55 : 1;
-    ctx.fillStyle = color;
-    ctx.fillRect(b.x - r, b.y - r, r * 2, r * 2);
+    const sizeInfo = hasSprites ? Sprites.buildingSize(b, r) : null;
+    const spriteDrawn = hasSprites && Sprites.drawBuilding(ctx, b, r, colorIndex);
+    if (!spriteDrawn) {
+      ctx.fillStyle = color;
+      ctx.fillRect(b.x - r, b.y - r, r * 2, r * 2);
+    }
     ctx.globalAlpha = 1;
-    ctx.strokeStyle = isSelected ? '#f0c96a' : 'rgba(0,0,0,0.5)';
-    ctx.lineWidth = isSelected ? 2.5 : 1.5;
-    ctx.strokeRect(b.x - r, b.y - r, r * 2, r * 2);
+    if (isSelected) {
+      ctx.strokeStyle = '#f0c96a'; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.ellipse(b.x, b.y + r * 0.75, r * 1.15, r * 0.42, 0, 0, Math.PI * 2); ctx.stroke();
+    } else if (!spriteDrawn) {
+      ctx.strokeStyle = 'rgba(0,0,0,0.5)'; ctx.lineWidth = 1.5;
+      ctx.strokeRect(b.x - r, b.y - r, r * 2, r * 2);
+    }
+    const topY = sizeInfo ? sizeInfo.top : b.y - r;
     ctx.fillStyle = '#fff'; ctx.font = 'bold 9px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText(CONFIG.BUILDINGS[b.type].name, b.x, b.y + 3);
+    ctx.fillText(CONFIG.BUILDINGS[b.type].name, b.x, b.y + r + 13);
     if (b.buildProgress < 1) {
       ctx.fillStyle = '#111'; ctx.font = '9px sans-serif';
-      ctx.fillText(Math.round(b.buildProgress * 100) + '%', b.x, b.y + 15);
+      ctx.fillText(Math.round(b.buildProgress * 100) + '%', b.x, b.y + r + 25);
     }
-    drawHpBar(ctx, b.x, b.y - r - 8, r * 2, b.hp, b.maxHp);
+    drawHpBar(ctx, b.x, topY - 8, r * 2, b.hp, b.maxHp);
   }
 
   for (const id in state.monsters) {
@@ -719,11 +735,15 @@ function renderGame(ctx, state, localPlayerId, hoverTarget, selection, camera) {
   for (const id in state.units) {
     const u = state.units[id];
     if (u.kind === 'hero' && !u.alive) continue;
-    const color = CONFIG.PLAYER_COLORS[state.players[u.ownerId]?.colorIndex ?? 0];
+    const colorIndex = state.players[u.ownerId]?.colorIndex ?? 0;
+    const color = CONFIG.PLAYER_COLORS[colorIndex];
     const r = unitRadius(u);
     const isSelected = selection && selection.kind === 'unit' && selection.id === u.id;
-    ctx.fillStyle = color;
-    ctx.beginPath(); ctx.arc(u.x, u.y, r, 0, Math.PI * 2); ctx.fill();
+    const spriteDrawn = hasSprites && Sprites.drawUnit(ctx, u, r, colorIndex);
+    if (!spriteDrawn) {
+      ctx.fillStyle = color;
+      ctx.beginPath(); ctx.arc(u.x, u.y, r, 0, Math.PI * 2); ctx.fill();
+    }
     ctx.strokeStyle = isSelected ? '#f0c96a' : (u.ownerId === localPlayerId ? 'rgba(255,255,255,0.6)' : 'rgba(0,0,0,0.5)');
     ctx.lineWidth = isSelected ? 2.5 : 1.3;
     ctx.beginPath(); ctx.arc(u.x, u.y, r + 1.5, 0, Math.PI * 2); ctx.stroke();

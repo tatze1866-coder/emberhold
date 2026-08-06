@@ -14,7 +14,7 @@ const Game = {
   camera: { x: 0, y: 0 },
 };
 
-const VIEWPORT = { w: 960, h: 624 };
+const VIEWPORT = { w: 960, h: 624 }; // Startwerte, werden von resizeCanvas() live ersetzt
 const CAMERA_SPEED = 620; // Pixel/Sekunde beim Scrollen
 const keysPressed = new Set();
 
@@ -138,13 +138,31 @@ el('#btn-rematch').addEventListener('click', () => location.reload());
 
 // -------------------- Spielbildschirm / Eingabe --------------------
 
+function resizeCanvas() {
+  const wrap = el('.canvas-wrap');
+  if (!wrap || !Game.canvas) return;
+  const w = Math.max(320, Math.floor(wrap.clientWidth));
+  const h = Math.max(240, Math.floor(wrap.clientHeight));
+  VIEWPORT.w = w;
+  VIEWPORT.h = h;
+  Game.canvas.width = w;
+  Game.canvas.height = h;
+  clampCamera();
+}
+
+let resizeDebounce = null;
+function onWindowResize() {
+  clearTimeout(resizeDebounce);
+  resizeDebounce = setTimeout(resizeCanvas, 100);
+}
+
 function enterGameScreen() {
   showScreen('game');
   Game.canvas = el('#game-canvas');
-  Game.canvas.width = VIEWPORT.w;
-  Game.canvas.height = VIEWPORT.h;
+  resizeCanvas();
   Game.ctx = Game.canvas.getContext('2d');
   setupInput();
+  window.addEventListener('resize', onWindowResize);
   requestAnimationFrame(renderLoop);
   setInterval(updateHud, 150);
 }
