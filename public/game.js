@@ -638,124 +638,197 @@ function simulateMonster(state, m, dt) {
   }
 }
 
+// ---------------- Isometrische Projektion (Weltkoordinaten -> Bildschirm) ----------------
+// Die Spiellogik (Positionen, Kollision, Kommandos) bleibt komplett kartesisch (x,y in
+// Pixeln). Nur beim Zeichnen und beim Umrechnen von Mausklicks wird auf/von der
+// isometrischen Ansicht projiziert — Warcraft/AoE2-artige Schrägperspektive mit den
+// vorhandenen 2D-Sprites (die Sprites selbst werden dabei nicht verzerrt/geschert,
+// sondern als flache "Billboards" an der projizierten Position gezeichnet).
+
+const ISO_SX = 0.9;   // horizontale Streckung
+const ISO_SY = 0.46;  // vertikale Stauchung (≈ 2:1-Rautenverhältnis)
+
+function isoProject(x, y) {
+  return { sx: (x - y) * ISO_SX, sy: (x + y) * ISO_SY };
+}
+
+function isoUnproject(sx, sy) {
+  const x = (sx / ISO_SX + sy / ISO_SY) / 2;
+  const y = (sy / ISO_SY - sx / ISO_SX) / 2;
+  return { x, y };
+}
+
+// Bildschirm-Ursprung, sodass der von der Kamera anvisierte Weltpunkt in der
+// Mitte des Sichtfensters landet.
+function isoCameraOrigin(camera, viewW, viewH) {
+  const c = isoProject(camera.x, camera.y);
+  return { ox: viewW / 2 - c.sx, oy: viewH / 2 - c.sy };
+}
+
 // ---------------- Rendering (jeder Client ruft das auf) ----------------
 
 function renderGame(ctx, state, localPlayerId, hoverTarget, selection, camera) {
   const cam = camera || { x: 0, y: 0 };
   const viewW = ctx.canvas.width, viewH = ctx.canvas.height;
+  const { ox, oy } = isoCameraOrigin(cam, viewW, viewH);
 
   ctx.save();
-  ctx.fillStyle = '#161f10';
+  ctx.fillStyle = '#12190e';
   ctx.fillRect(0, 0, viewW, viewH);
-  ctx.translate(-cam.x, -cam.y);
-
-  const W = CONFIG.MAP_W * CONFIG.TILE, H = CONFIG.MAP_H * CONFIG.TILE;
-  ctx.fillStyle = '#2e3a22';
-  ctx.fillRect(0, 0, W, H);
-
-  // Nur die im Sichtfenster liegenden Gitterlinien zeichnen (Karte kann sehr groß sein)
-  const tileMinX = Math.max(0, Math.floor(cam.x / CONFIG.TILE) - 1);
-  const tileMaxX = Math.min(CONFIG.MAP_W, Math.ceil((cam.x + viewW) / CONFIG.TILE) + 1);
-  const tileMinY = Math.max(0, Math.floor(cam.y / CONFIG.TILE) - 1);
-  const tileMaxY = Math.min(CONFIG.MAP_H, Math.ceil((cam.y + viewH) / CONFIG.TILE) + 1);
-  ctx.strokeStyle = 'rgba(0,0,0,0.07)';
-  for (let x = tileMinX; x <= tileMaxX; x++) { ctx.beginPath(); ctx.moveTo(x * CONFIG.TILE, tileMinY * CONFIG.TILE); ctx.lineTo(x * CONFIG.TILE, tileMaxY * CONFIG.TILE); ctx.stroke(); }
-  for (let y = tileMinY; y <= tileMaxY; y++) { ctx.beginPath(); ctx.moveTo(tileMinX * CONFIG.TILE, y * CONFIG.TILE); ctx.lineTo(tileMaxX * CONFIG.TILE, y * CONFIG.TILE); ctx.stroke(); }
+  ctx.translate(ox, oy);
 
   const hasSprites = typeof Sprites !== 'undefined';
+  const W = CONFIG.MAP_W * CONFIG.TILE, H = CONFIG.MAP_H * CONFIG.TILE;
+
+  // Boden als Iso-Raute — die Karte ist rechteckig, ihre affine Projektion
+  // bleibt ein Parallelogramm, daher reichen die 4 Eckpunkte.
+  const c00 = isoProject(0, 0), c10 = isoProject(W, 0), c11 = isoProject(W, H), c01 = isoProject(0, H);
+  ctx.fillStyle = '#2e3a22';
+  ctx.beginPath();
+  ctx.moveTo(c00.sx, c00.sy); ctx.lineTo(c10.sx, c10.sy); ctx.lineTo(c11.sx, c11.sy); ctx.lineTo(c01.sx, c01.sy);
+  ctx.closePath(); ctx.fill();
+
+  // Iso-Gitterlinien: jede Linie bleibt nach der affinen Projektion gerade,
+  // also genügen jeweils die zwei Endpunkte.
+  ctx.strokeStyle = 'rgba(0,0,0,0.08)'; ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let tx = 0; tx <= CONFIG.MAP_W; tx++) {
+    const wx = tx * CONFIG.TILE;
+    const a = isoProject(wx, 0), b = isoProject(wx, H);
+    ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy);
+  }
+  for (let ty = 0; ty <= CONFIG.MAP_H; ty++) {
+    const wy = ty * CONFIG.TILE;
+    const a = isoProject(0, wy), b = isoProject(W, wy);
+    ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy);
+  }
+  ctx.stroke();
+
+  const lair = CONFIG.BOSS_LAIR;
+  const lp = isoProject(lair.x * CONFIG.TILE, lair.y * CONFIG.TILE);
+  ctx.strokeStyle = 'rgba(120,20,40,0.5)'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.ellipse(lp.sx, lp.sy, 44, 44 * (ISO_SY / ISO_SX), 0, 0, Math.PI * 2); ctx.stroke();
+
+  // Alle sichtbaren Objekte (Ressourcen, Gebäude, Monster, Einheiten) werden
+  // gemeinsam nach Tiefe (Weltkoordinate x+y) sortiert gezeichnet, damit sich
+  // z. B. eine Einheit korrekt vor/hinter einem Gebäude oder Baum einordnet.
+  const drawItems = [];
 
   for (const id in state.resourceNodes) {
     const r = state.resourceNodes[id];
-    if (r.type === 'gold') {
-      if (!(hasSprites && Sprites.drawGold(ctx, r.x, r.y))) {
-        ctx.fillStyle = '#d4a83a';
-        ctx.beginPath(); ctx.arc(r.x, r.y, 13, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = '#7a5c1c'; ctx.lineWidth = 2; ctx.stroke();
+    drawItems.push({ depth: r.x + r.y, draw: () => {
+      const p = isoProject(r.x, r.y);
+      if (r.type === 'gold') {
+        if (!(hasSprites && Sprites.drawGold(ctx, p.sx, p.sy))) {
+          ctx.fillStyle = '#d4a83a';
+          ctx.beginPath(); ctx.arc(p.sx, p.sy, 13, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = '#7a5c1c'; ctx.lineWidth = 2; ctx.stroke();
+        }
+      } else {
+        if (!(hasSprites && Sprites.drawTree(ctx, p.sx, p.sy, id))) {
+          ctx.fillStyle = '#355c2a';
+          ctx.beginPath(); ctx.arc(p.sx, p.sy, 9, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = '#1f3a18'; ctx.lineWidth = 1.5; ctx.stroke();
+        }
       }
-    } else {
-      if (!(hasSprites && Sprites.drawTree(ctx, r.x, r.y, id))) {
-        ctx.fillStyle = '#355c2a';
-        ctx.beginPath(); ctx.arc(r.x, r.y, 9, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = '#1f3a18'; ctx.lineWidth = 1.5; ctx.stroke();
-      }
-    }
+    }});
   }
-
-  const lair = CONFIG.BOSS_LAIR;
-  ctx.strokeStyle = 'rgba(120,20,40,0.5)'; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.arc(lair.x * CONFIG.TILE, lair.y * CONFIG.TILE, 44, 0, Math.PI * 2); ctx.stroke();
 
   for (const id in state.buildings) {
     const b = state.buildings[id];
-    const colorIndex = state.players[b.ownerId]?.colorIndex ?? 0;
-    const color = CONFIG.PLAYER_COLORS[colorIndex];
-    const r = buildingRadius(b);
-    const isSelected = selection && selection.kind === 'building' && selection.id === b.id;
-    ctx.globalAlpha = b.buildProgress < 1 ? 0.55 : 1;
-    const sizeInfo = hasSprites ? Sprites.buildingSize(b, r) : null;
-    const spriteDrawn = hasSprites && Sprites.drawBuilding(ctx, b, r, colorIndex);
-    if (!spriteDrawn) {
-      ctx.fillStyle = color;
-      ctx.fillRect(b.x - r, b.y - r, r * 2, r * 2);
-    }
-    ctx.globalAlpha = 1;
-    if (isSelected) {
-      ctx.strokeStyle = '#f0c96a'; ctx.lineWidth = 2.5;
-      ctx.beginPath(); ctx.ellipse(b.x, b.y + r * 0.75, r * 1.15, r * 0.42, 0, 0, Math.PI * 2); ctx.stroke();
-    } else if (!spriteDrawn) {
-      ctx.strokeStyle = 'rgba(0,0,0,0.5)'; ctx.lineWidth = 1.5;
-      ctx.strokeRect(b.x - r, b.y - r, r * 2, r * 2);
-    }
-    const topY = sizeInfo ? sizeInfo.top : b.y - r;
-    ctx.fillStyle = '#fff'; ctx.font = 'bold 9px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText(CONFIG.BUILDINGS[b.type].name, b.x, b.y + r + 13);
-    if (b.buildProgress < 1) {
-      ctx.fillStyle = '#111'; ctx.font = '9px sans-serif';
-      ctx.fillText(Math.round(b.buildProgress * 100) + '%', b.x, b.y + r + 25);
-    }
-    drawHpBar(ctx, b.x, topY - 8, r * 2, b.hp, b.maxHp);
+    drawItems.push({ depth: b.x + b.y, draw: () => {
+      const p = isoProject(b.x, b.y);
+      const colorIndex = state.players[b.ownerId]?.colorIndex ?? 0;
+      const color = CONFIG.PLAYER_COLORS[colorIndex];
+      const r = buildingRadius(b);
+      const isSelected = selection && selection.kind === 'building' && selection.id === b.id;
+      const bp = { ...b, x: p.sx, y: p.sy };
+
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.beginPath(); ctx.ellipse(p.sx, p.sy + r * 0.6, r * 1.1, r * 0.42, 0, 0, Math.PI * 2); ctx.fill();
+
+      ctx.globalAlpha = b.buildProgress < 1 ? 0.55 : 1;
+      const sizeInfo = hasSprites ? Sprites.buildingSize(bp, r) : null;
+      const spriteDrawn = hasSprites && Sprites.drawBuilding(ctx, bp, r, colorIndex);
+      if (!spriteDrawn) {
+        ctx.fillStyle = color;
+        ctx.fillRect(p.sx - r, p.sy - r, r * 2, r * 2);
+      }
+      ctx.globalAlpha = 1;
+      if (isSelected) {
+        ctx.strokeStyle = '#f0c96a'; ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.ellipse(p.sx, p.sy + r * 0.75, r * 1.15, r * 0.42, 0, 0, Math.PI * 2); ctx.stroke();
+      } else if (!spriteDrawn) {
+        ctx.strokeStyle = 'rgba(0,0,0,0.5)'; ctx.lineWidth = 1.5;
+        ctx.strokeRect(p.sx - r, p.sy - r, r * 2, r * 2);
+      }
+      const topY = sizeInfo ? sizeInfo.top : p.sy - r;
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 9px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(CONFIG.BUILDINGS[b.type].name, p.sx, p.sy + r + 13);
+      if (b.buildProgress < 1) {
+        ctx.fillStyle = '#111'; ctx.font = '9px sans-serif';
+        ctx.fillText(Math.round(b.buildProgress * 100) + '%', p.sx, p.sy + r + 25);
+      }
+      drawHpBar(ctx, p.sx, topY - 8, r * 2, b.hp, b.maxHp);
+    }});
   }
 
   for (const id in state.monsters) {
     const m = state.monsters[id];
-    const spec = CONFIG.MONSTER[m.type];
-    const r = spec.radius;
-    ctx.fillStyle = spec.color;
-    ctx.beginPath(); ctx.arc(m.x, m.y, r, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = hoverTarget === m.id ? '#f0c96a' : 'rgba(0,0,0,0.5)';
-    ctx.lineWidth = hoverTarget === m.id ? 2.5 : 1;
-    ctx.beginPath(); ctx.arc(m.x, m.y, r + 1.5, 0, Math.PI * 2); ctx.stroke();
-    if (m.type === 'boss') {
-      ctx.fillStyle = '#f0c96a'; ctx.font = 'bold 10px sans-serif'; ctx.textAlign = 'center';
-      ctx.fillText('OGER-KÖNIG', m.x, m.y - r - 12);
-    }
-    drawHpBar(ctx, m.x, m.y - r - 8, r * 2.4, m.hp, m.maxHp);
+    drawItems.push({ depth: m.x + m.y, draw: () => {
+      const p = isoProject(m.x, m.y);
+      const spec = CONFIG.MONSTER[m.type];
+      const r = spec.radius;
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.beginPath(); ctx.ellipse(p.sx, p.sy + r * 0.5, r * 0.9, r * 0.38, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = spec.color;
+      ctx.beginPath(); ctx.arc(p.sx, p.sy, r, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = hoverTarget === m.id ? '#f0c96a' : 'rgba(0,0,0,0.5)';
+      ctx.lineWidth = hoverTarget === m.id ? 2.5 : 1;
+      ctx.beginPath(); ctx.arc(p.sx, p.sy, r + 1.5, 0, Math.PI * 2); ctx.stroke();
+      if (m.type === 'boss') {
+        ctx.fillStyle = '#f0c96a'; ctx.font = 'bold 10px sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText('OGER-KÖNIG', p.sx, p.sy - r - 12);
+      }
+      drawHpBar(ctx, p.sx, p.sy - r - 8, r * 2.4, m.hp, m.maxHp);
+    }});
   }
 
   for (const id in state.units) {
     const u = state.units[id];
     if (u.kind === 'hero' && !u.alive) continue;
-    const colorIndex = state.players[u.ownerId]?.colorIndex ?? 0;
-    const color = CONFIG.PLAYER_COLORS[colorIndex];
-    const r = unitRadius(u);
-    const isSelected = selection && selection.kind === 'unit' && selection.id === u.id;
-    const spriteDrawn = hasSprites && Sprites.drawUnit(ctx, u, r, colorIndex);
-    if (!spriteDrawn) {
-      ctx.fillStyle = color;
-      ctx.beginPath(); ctx.arc(u.x, u.y, r, 0, Math.PI * 2); ctx.fill();
-    }
-    ctx.strokeStyle = isSelected ? '#f0c96a' : (u.ownerId === localPlayerId ? 'rgba(255,255,255,0.6)' : 'rgba(0,0,0,0.5)');
-    ctx.lineWidth = isSelected ? 2.5 : 1.3;
-    ctx.beginPath(); ctx.arc(u.x, u.y, r + 1.5, 0, Math.PI * 2); ctx.stroke();
-    if (u.kind === 'hero') {
-      ctx.fillStyle = '#fff'; ctx.font = 'bold 9px sans-serif'; ctx.textAlign = 'center';
-      ctx.fillText(u.level, u.x, u.y + 3);
-    } else if (u.kind === 'peasant' && u.carrying) {
-      ctx.fillStyle = u.carrying.type === 'gold' ? '#d4a83a' : '#355c2a';
-      ctx.beginPath(); ctx.arc(u.x, u.y - r - 4, 3, 0, Math.PI * 2); ctx.fill();
-    }
-    drawHpBar(ctx, u.x, u.y - r - 8, r * 2.4, u.hp, u.maxHp);
+    drawItems.push({ depth: u.x + u.y, draw: () => {
+      const p = isoProject(u.x, u.y);
+      const colorIndex = state.players[u.ownerId]?.colorIndex ?? 0;
+      const color = CONFIG.PLAYER_COLORS[colorIndex];
+      const r = unitRadius(u);
+      const isSelected = selection && selection.kind === 'unit' && selection.id === u.id;
+      const up = { ...u, x: p.sx, y: p.sy };
+
+      ctx.fillStyle = 'rgba(0,0,0,0.28)';
+      ctx.beginPath(); ctx.ellipse(p.sx, p.sy + r * 0.7, r * 0.9, r * 0.36, 0, 0, Math.PI * 2); ctx.fill();
+
+      const spriteDrawn = hasSprites && Sprites.drawUnit(ctx, up, r, colorIndex);
+      if (!spriteDrawn) {
+        ctx.fillStyle = color;
+        ctx.beginPath(); ctx.arc(p.sx, p.sy, r, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.strokeStyle = isSelected ? '#f0c96a' : (u.ownerId === localPlayerId ? 'rgba(255,255,255,0.6)' : 'rgba(0,0,0,0.5)');
+      ctx.lineWidth = isSelected ? 2.5 : 1.3;
+      ctx.beginPath(); ctx.arc(p.sx, p.sy, r + 1.5, 0, Math.PI * 2); ctx.stroke();
+      if (u.kind === 'hero') {
+        ctx.fillStyle = '#fff'; ctx.font = 'bold 9px sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText(u.level, p.sx, p.sy + 3);
+      } else if (u.kind === 'peasant' && u.carrying) {
+        ctx.fillStyle = u.carrying.type === 'gold' ? '#d4a83a' : '#355c2a';
+        ctx.beginPath(); ctx.arc(p.sx, p.sy - r - 4, 3, 0, Math.PI * 2); ctx.fill();
+      }
+      drawHpBar(ctx, p.sx, p.sy - r - 8, r * 2.4, u.hp, u.maxHp);
+    }});
   }
+
+  drawItems.sort((a, b) => a.depth - b.depth);
+  drawItems.forEach(item => item.draw());
 
   ctx.textAlign = 'left';
   ctx.restore();

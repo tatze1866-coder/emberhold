@@ -20,15 +20,17 @@ const keysPressed = new Set();
 
 function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
 
+// Game.camera.{x,y} ist (in der isometrischen Ansicht) der Weltpunkt, der in
+// der Mitte des Sichtfensters angezeigt wird (siehe isoCameraOrigin in game.js).
 function clampCamera() {
   const mapPixelW = CONFIG.MAP_W * CONFIG.TILE, mapPixelH = CONFIG.MAP_H * CONFIG.TILE;
-  Game.camera.x = clamp(Game.camera.x, 0, Math.max(0, mapPixelW - VIEWPORT.w));
-  Game.camera.y = clamp(Game.camera.y, 0, Math.max(0, mapPixelH - VIEWPORT.h));
+  Game.camera.x = clamp(Game.camera.x, 0, mapPixelW);
+  Game.camera.y = clamp(Game.camera.y, 0, mapPixelH);
 }
 
 function centerCameraOn(x, y) {
-  Game.camera.x = x - VIEWPORT.w / 2;
-  Game.camera.y = y - VIEWPORT.h / 2;
+  Game.camera.x = x;
+  Game.camera.y = y;
   clampCamera();
 }
 
@@ -171,7 +173,11 @@ function canvasCoords(evt) {
   const rect = Game.canvas.getBoundingClientRect();
   const scaleX = Game.canvas.width / rect.width;
   const scaleY = Game.canvas.height / rect.height;
-  return { x: (evt.clientX - rect.left) * scaleX + Game.camera.x, y: (evt.clientY - rect.top) * scaleY + Game.camera.y };
+  const screenX = (evt.clientX - rect.left) * scaleX;
+  const screenY = (evt.clientY - rect.top) * scaleY;
+  const { ox, oy } = isoCameraOrigin(Game.camera, VIEWPORT.w, VIEWPORT.h);
+  const { x, y } = isoUnproject(screenX - ox, screenY - oy);
+  return { x, y };
 }
 
 function setupInput() {
@@ -275,15 +281,18 @@ function useAbility(abilityId) {
 let lastFrameTime = null;
 
 function updateCamera(dt) {
-  let dx = 0, dy = 0;
-  if (keysPressed.has('arrowleft') || keysPressed.has('a')) dx -= 1;
-  if (keysPressed.has('arrowright') || keysPressed.has('d')) dx += 1;
-  if (keysPressed.has('arrowup') || keysPressed.has('w')) dy -= 1;
-  if (keysPressed.has('arrowdown') || keysPressed.has('s')) dy += 1;
-  if (!dx && !dy) return;
-  const len = Math.hypot(dx, dy) || 1;
-  Game.camera.x += (dx / len) * CAMERA_SPEED * dt;
-  Game.camera.y += (dy / len) * CAMERA_SPEED * dt;
+  let sdx = 0, sdy = 0; // gewünschte Bewegung in Bildschirm-Richtung
+  if (keysPressed.has('arrowleft') || keysPressed.has('a')) sdx -= 1;
+  if (keysPressed.has('arrowright') || keysPressed.has('d')) sdx += 1;
+  if (keysPressed.has('arrowup') || keysPressed.has('w')) sdy -= 1;
+  if (keysPressed.has('arrowdown') || keysPressed.has('s')) sdy += 1;
+  if (!sdx && !sdy) return;
+  const len = Math.hypot(sdx, sdy) || 1;
+  // Bildschirm-Richtung in Weltrichtung umrechnen, damit z.B. "rechts" auf dem
+  // Bildschirm auch optisch nach rechts scrollt (isoUnproject ist linear).
+  const world = isoUnproject((sdx / len) * CAMERA_SPEED * dt, (sdy / len) * CAMERA_SPEED * dt);
+  Game.camera.x += world.x;
+  Game.camera.y += world.y;
   clampCamera();
 }
 
