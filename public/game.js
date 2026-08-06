@@ -1,89 +1,152 @@
 // ============================================================
-// Emberhold — Kern-Spiellogik (Koop-Helden-RPG, WC3-Stil, vereinfacht)
-// Diese Datei ist auf JEDEM Client identisch. Der Host führt
-// damit die autoritative Simulation aus, alle Clients nutzen
-// dieselbe Datei nur zum Zeichnen des vom Host erhaltenen Zustands.
+// Emberhold RTS — Kern-Spiellogik
+// Diese Datei läuft an zwei Stellen:
+//  - im Browser (Rendering + Klick-Hilfsfunktionen)
+//  - auf dem Server (autoritative Simulation, per require() geladen)
+// Der Server führt applyCommand()/simulateTick() aus und sendet den
+// kompletten Zustand an alle Clients; die Clients zeichnen nur.
 // ============================================================
 
 const CONFIG = {
-  TILE: 28,
-  MAP_W: 32,
-  MAP_H: 22,
-  TICK_MS: 100,           // Host-Simulationsrate (10 Hz)
+  TILE: 24,
+  MAP_W: 40,
+  MAP_H: 26,
+  TICK_MS: 100,
   MAX_PLAYERS: 4,
 
-  START_GOLD: 40,
-  MAX_LEVEL: 8,
+  START_GOLD: 200,
+  START_WOOD: 100,
+  START_PEASANTS: 3,
 
   PLAYER_COLORS: ['#3f8fd6', '#c94838', '#4bb56b', '#b57ce0'],
-  PLAYER_NAMES:  ['Blau', 'Rot', 'Grün', 'Lila'],
+  PLAYER_NAMES: ['Blau', 'Rot', 'Grün', 'Lila'],
 
-  ALTAR: { x: 4, y: 11, safeRadius: 130 }, // Tile-Koordinaten + Sicherheitsradius in px
+  SPAWN_POINTS: [
+    { x: 4, y: 4 },
+    { x: 36, y: 4 },
+    { x: 4, y: 22 },
+    { x: 36, y: 22 },
+  ],
+
+  GOLD_MINES: [
+    { x: 10, y: 4 }, { x: 30, y: 4 },
+    { x: 10, y: 22 }, { x: 30, y: 22 },
+  ],
+  GOLD_MINE_AMOUNT: 8000,
+
+  FOREST_CLUSTERS: [
+    { x: 4, y: 10, trees: 7 },
+    { x: 36, y: 10, trees: 7 },
+    { x: 4, y: 16, trees: 7 },
+    { x: 36, y: 16, trees: 7 },
+  ],
+  TREE_AMOUNT: 350,
+
+  GATHER: {
+    cycle: 1.1,
+    goldPerCycle: 9,
+    woodPerCycle: 7,
+    carryCap: 10,
+    range: 22,
+  },
+
+  PEASANT: {
+    hp: 42, dmg: 3, speed: 92, radius: 8, range: 16, atkCooldown: 1.1,
+    cost: { gold: 50 }, trainTime: 14, buildRange: 26,
+  },
+  FOOTMAN: {
+    hp: 95, dmg: 15, speed: 78, radius: 10, range: 18, atkCooldown: 0.9,
+    cost: { gold: 95, wood: 20 }, trainTime: 20,
+  },
 
   HERO: {
-    hpBase: 130, hpPerLevel: 20,
+    hpBase: 150, hpPerLevel: 22,
     manaBase: 60, manaPerLevel: 12,
-    dmgBase: 9, dmgPerLevel: 2,
-    speed: 100, radius: 11, range: 24, atkCooldown: 0.7,
-    respawnTime: 5,
+    dmgBase: 10, dmgPerLevel: 2,
+    speed: 105, radius: 12, range: 26, atkCooldown: 0.7,
+    createCost: { gold: 60 },
+    reviveCost: { gold: 90 },
+    reviveTime: 20,
   },
 
-  // XP, das man braucht, um von Level `lvl` auf `lvl+1` zu kommen
+  MAX_LEVEL: 8,
   xpForLevel(lvl) { return 30 + (lvl - 1) * 26; },
 
-  MONSTER: {
-    goblin: { hp: 45,  dmg: 5,  speed: 58, xp: 12, gold: 6,  aggro: 140, leash: 220, atkCooldown: 1.0, range: 20, radius: 9,  color: '#6f9c4e' },
-    orc:    { hp: 115, dmg: 11, speed: 50, xp: 26, gold: 13, aggro: 150, leash: 250, atkCooldown: 1.1, range: 22, radius: 12, color: '#7a5230' },
-    troll:  { hp: 230, dmg: 18, speed: 44, xp: 48, gold: 24, aggro: 165, leash: 280, atkCooldown: 1.3, range: 24, radius: 14, color: '#3f4a33' },
-    boss:   { hp: 950, dmg: 30, speed: 42, xp: 0,  gold: 0,  aggro: 420, leash: 999999, atkCooldown: 1.0, range: 30, radius: 22, color: '#4a1e2b' },
-  },
-
   ABILITIES: {
-    strike: { key: '1', name: 'Kraftschlag', reqLevel: 1, manaCost: 10, cooldown: 4,  castRange: 150, kind: 'burst', multiplier: 2.2 },
-    heal:   { key: '2', name: 'Heilung',     reqLevel: 3, manaCost: 20, cooldown: 12, kind: 'heal', base: 40, perLevel: 6 },
-    nova:   { key: '3', name: 'Wirbelwind',  reqLevel: 5, manaCost: 25, cooldown: 10, kind: 'aoe', radius: 78, multiplier: 1.5 },
+    strike: { key: '1', name: 'Kraftschlag', reqLevel: 1, manaCost: 10, cooldown: 4, castRange: 150, kind: 'burst', multiplier: 2.2 },
+    heal: { key: '2', name: 'Heilung', reqLevel: 3, manaCost: 20, cooldown: 12, kind: 'heal', base: 40, perLevel: 6 },
+    nova: { key: '3', name: 'Wirbelwind', reqLevel: 5, manaCost: 25, cooldown: 10, kind: 'aoe', radius: 78, multiplier: 1.5 },
   },
 
-  SHOP: {
-    hppotion:  { name: 'Heiltrank',    cost: 35,  kind: 'heal', amount: 65 },
-    manapotion:{ name: 'Manatrank',    cost: 25,  kind: 'mana', amount: 45 },
-    vigor:     { name: 'Kraft-Amulett (permanent +14 max HP)', cost: 110, kind: 'vigor', amount: 14 },
+  BUILDINGS: {
+    townhall: { name: 'Hauptgebäude', hp: 1300, radius: 30, trains: ['peasant'] },
+    barracks: { name: 'Kaserne', hp: 650, radius: 24, cost: { gold: 150, wood: 60 }, buildTime: 30, trains: ['footman'] },
   },
 
-  // Monster-Lager: Position (Tile), Typ, Anzahl, Respawnzeit (s). Boss separat, ohne Respawn.
+  MONSTER: {
+    wolf: { hp: 50, dmg: 6, speed: 74, xp: 10, gold: 8, aggro: 130, leash: 190, atkCooldown: 0.9, range: 18, radius: 9, color: '#7c8a7a' },
+    troll: { hp: 165, dmg: 16, speed: 55, xp: 30, gold: 20, aggro: 150, leash: 230, atkCooldown: 1.1, range: 22, radius: 13, color: '#3f4a33' },
+    ogre: { hp: 330, dmg: 25, speed: 48, xp: 55, gold: 36, aggro: 165, leash: 260, atkCooldown: 1.2, range: 26, radius: 17, color: '#5a3a2a' },
+    boss: { hp: 2200, dmg: 42, speed: 45, xp: 0, gold: 0, aggro: 160, leash: 320, atkCooldown: 1.0, range: 32, radius: 26, color: '#4a1e2b' },
+  },
+
   CAMPS: [
-    { type: 'goblin', x: 12, y: 6,  count: 3, respawn: 9  },
-    { type: 'goblin', x: 9,  y: 17, count: 2, respawn: 9  },
-    { type: 'orc',    x: 19, y: 9,  count: 2, respawn: 15 },
-    { type: 'orc',    x: 20, y: 17, count: 2, respawn: 15 },
-    { type: 'troll',  x: 26, y: 6,  count: 2, respawn: 22 },
+    { type: 'wolf', x: 14, y: 8, count: 3, respawn: 9 },
+    { type: 'wolf', x: 26, y: 8, count: 3, respawn: 9 },
+    { type: 'wolf', x: 14, y: 18, count: 3, respawn: 9 },
+    { type: 'wolf', x: 26, y: 18, count: 3, respawn: 9 },
+    { type: 'troll', x: 20, y: 6, count: 2, respawn: 17 },
+    { type: 'troll', x: 20, y: 20, count: 2, respawn: 17 },
+    { type: 'ogre', x: 12, y: 13, count: 2, respawn: 26 },
+    { type: 'ogre', x: 28, y: 13, count: 2, respawn: 26 },
   ],
-  BOSS_LAIR: { x: 28, y: 17 },
+  BOSS_LAIR: { x: 20, y: 13 },
 };
 
 let nextEntityId = 1;
 function makeId() { return nextEntityId++; }
 
-// ---------------- Zustandserzeugung (nur Host ruft das auf) ----------------
+// ---------------- Zustandserzeugung (nur Host/Server ruft das auf) ----------------
 
 function createInitialState(playerInfos) {
   nextEntityId = 1;
   const state = {
     tick: 0,
     players: {},
-    heroes: {},
-    monsters: {},
+    units: {},
+    buildings: {},
+    resourceNodes: {},
     camps: [],
+    monsters: {},
     boss: null,
     victory: false,
   };
 
   playerInfos.forEach((p, i) => {
-    state.players[p.id] = { id: p.id, name: p.name, colorIndex: i, gold: CONFIG.START_GOLD };
-    state.heroes[p.id] = makeHero(p.id);
-    const ang = (Math.PI * 2 / 4) * i;
-    state.heroes[p.id].x += Math.cos(ang) * 34;
-    state.heroes[p.id].y += Math.sin(ang) * 34;
+    const sp = CONFIG.SPAWN_POINTS[i % CONFIG.SPAWN_POINTS.length];
+    state.players[p.id] = {
+      id: p.id, name: p.name, colorIndex: i,
+      gold: CONFIG.START_GOLD, wood: CONFIG.START_WOOD,
+      heroId: null, heroCreated: false,
+    };
+
+    const th = makeBuilding(state, p.id, 'townhall', sp.x * CONFIG.TILE, sp.y * CONFIG.TILE);
+    th.buildProgress = 1;
+    th.hp = th.maxHp;
+
+    for (let n = 0; n < CONFIG.START_PEASANTS; n++) {
+      const ang = (Math.PI * 2 / CONFIG.START_PEASANTS) * n;
+      makeUnit(state, p.id, 'peasant', th.x + Math.cos(ang) * 42, th.y + Math.sin(ang) * 42);
+    }
+  });
+
+  CONFIG.GOLD_MINES.forEach(g => makeResourceNode(state, 'gold', g.x * CONFIG.TILE, g.y * CONFIG.TILE, CONFIG.GOLD_MINE_AMOUNT));
+  CONFIG.FOREST_CLUSTERS.forEach(f => {
+    for (let n = 0; n < f.trees; n++) {
+      const ang = Math.random() * Math.PI * 2;
+      const r = 12 + Math.random() * 55;
+      makeResourceNode(state, 'tree', f.x * CONFIG.TILE + Math.cos(ang) * r, f.y * CONFIG.TILE + Math.sin(ang) * r, CONFIG.TREE_AMOUNT);
+    }
   });
 
   CONFIG.CAMPS.forEach((camp, i) => {
@@ -106,6 +169,37 @@ function createInitialState(playerInfos) {
   return state;
 }
 
+function makeBuilding(state, ownerId, type, x, y) {
+  const spec = CONFIG.BUILDINGS[type];
+  const b = {
+    id: makeId(), ownerId, type, x, y,
+    hp: 1, maxHp: spec.hp,
+    buildProgress: spec.buildTime ? 0 : 1,
+    trainQueue: [],
+  };
+  if (b.buildProgress >= 1) b.hp = b.maxHp;
+  state.buildings[b.id] = b;
+  return b;
+}
+
+function unitSpec(kind) {
+  if (kind === 'peasant') return CONFIG.PEASANT;
+  if (kind === 'footman') return CONFIG.FOOTMAN;
+  return CONFIG.HERO;
+}
+
+function makeUnit(state, ownerId, kind, x, y) {
+  const spec = unitSpec(kind);
+  const u = {
+    id: makeId(), ownerId, kind, x, y,
+    hp: spec.hp, maxHp: spec.hp,
+    state: 'idle', targetX: null, targetY: null, targetId: null, atkTimer: 0,
+    carrying: null, buildTargetId: null, _returnResourceId: null, _gatherTimer: 0,
+  };
+  state.units[u.id] = u;
+  return u;
+}
+
 function heroLevelStats(level) {
   const H = CONFIG.HERO;
   return {
@@ -115,20 +209,30 @@ function heroLevelStats(level) {
   };
 }
 
-function makeHero(ownerId) {
+function makeHero(state, ownerId) {
   const stats = heroLevelStats(1);
-  const altar = CONFIG.ALTAR;
-  return {
-    id: ownerId, kind: 'hero', ownerId,
-    x: altar.x * CONFIG.TILE, y: altar.y * CONFIG.TILE,
-    level: 1, xp: 0, xpNext: CONFIG.xpForLevel(1),
-    hp: stats.maxHp, maxHp: stats.maxHp,
-    mana: stats.maxMana, maxMana: stats.maxMana,
+  const player = state.players[ownerId];
+  const th = nearestTownhall(state, ownerId, 0, 0);
+  const x = th ? th.x + 46 : 0, y = th ? th.y : 0;
+  const h = {
+    id: makeId(), ownerId, kind: 'hero',
+    x, y, level: 1, xp: 0, xpNext: CONFIG.xpForLevel(1),
+    hp: stats.maxHp, maxHp: stats.maxHp, mana: stats.maxMana, maxMana: stats.maxMana,
     dmg: stats.dmg, bonusHp: 0,
     state: 'idle', targetX: null, targetY: null, targetId: null, atkTimer: 0,
-    alive: true, respawnTimer: 0,
+    alive: true, reviving: false, reviveTimer: 0,
     abilityCd: { strike: 0, heal: 0, nova: 0 },
   };
+  state.units[h.id] = h;
+  player.heroId = h.id;
+  player.heroCreated = true;
+  return h;
+}
+
+function makeResourceNode(state, type, x, y, amount) {
+  const r = { id: makeId(), type, x, y, amount, maxAmount: amount };
+  state.resourceNodes[r.id] = r;
+  return r;
 }
 
 function spawnMonsterAtCamp(state, camp) {
@@ -149,12 +253,19 @@ function spawnMonsterAtCamp(state, camp) {
 // ---------------- Hilfsfunktionen ----------------
 
 function dist(ax, ay, bx, by) { return Math.hypot(ax - bx, ay - by); }
-
+function unitRadius(u) { return unitSpec(u.kind).radius; }
 function monsterRadius(m) { return CONFIG.MONSTER[m.type].radius; }
+function buildingRadius(b) { return CONFIG.BUILDINGS[b.type].radius; }
 
-function isSafeZone(x, y) {
-  const a = CONFIG.ALTAR;
-  return dist(x, y, a.x * CONFIG.TILE, a.y * CONFIG.TILE) <= a.safeRadius;
+function nearestTownhall(state, ownerId, x, y) {
+  let best = null, bestD = Infinity;
+  for (const id in state.buildings) {
+    const b = state.buildings[id];
+    if (b.ownerId !== ownerId || b.type !== 'townhall') continue;
+    const d = dist(b.x, b.y, x, y);
+    if (d < bestD) { best = b; bestD = d; }
+  }
+  return best;
 }
 
 function nearestMonsterToPoint(state, x, y, maxRange) {
@@ -182,25 +293,90 @@ function addXp(hero, amount) {
   }
 }
 
-// ---------------- Befehle anwenden (nur Host ruft das auf) ----------------
+function hasResources(player, cost) {
+  if (!cost) return true;
+  if (cost.gold && player.gold < cost.gold) return false;
+  if (cost.wood && player.wood < cost.wood) return false;
+  return true;
+}
+function payResources(player, cost) {
+  if (!cost) return;
+  if (cost.gold) player.gold -= cost.gold;
+  if (cost.wood) player.wood -= cost.wood;
+}
+
+function ownedUnit(state, playerId, unitId) {
+  const u = state.units[unitId];
+  if (!u || u.ownerId !== playerId) return null;
+  return u;
+}
+
+// ---------------- Befehle anwenden (nur Server ruft das auf) ----------------
 
 function applyCommand(state, playerId, cmd) {
-  const hero = state.heroes[playerId];
-  if (!hero || !hero.alive) return;
+  const player = state.players[playerId];
+  if (!player || !cmd) return;
 
   if (cmd.type === 'move') {
-    hero.state = 'moving';
-    hero.targetX = cmd.x; hero.targetY = cmd.y; hero.targetId = null;
+    const u = ownedUnit(state, playerId, cmd.unitId);
+    if (!u || (u.kind === 'hero' && !u.alive)) return;
+    u.state = 'moving'; u.targetX = cmd.x; u.targetY = cmd.y; u.targetId = null; u.buildTargetId = null;
   }
 
-  else if (cmd.type === 'attack') {
-    const target = state.monsters[cmd.targetId];
-    if (!target) return;
-    hero.state = 'seeking';
-    hero.targetId = cmd.targetId; hero.targetX = null; hero.targetY = null;
+  else if (cmd.type === 'attackTarget') {
+    const u = ownedUnit(state, playerId, cmd.unitId);
+    if (!u || (u.kind === 'hero' && !u.alive)) return;
+    if (!state.monsters[cmd.targetId]) return;
+    u.state = 'seeking'; u.targetId = cmd.targetId; u.targetX = null; u.targetY = null; u.buildTargetId = null;
+  }
+
+  else if (cmd.type === 'gather') {
+    const u = ownedUnit(state, playerId, cmd.unitId);
+    if (!u || u.kind !== 'peasant') return;
+    if (!state.resourceNodes[cmd.resourceId]) return;
+    u.state = 'seekingResource'; u.targetId = cmd.resourceId; u.targetX = null; u.targetY = null; u.buildTargetId = null;
+  }
+
+  else if (cmd.type === 'build') {
+    const u = ownedUnit(state, playerId, cmd.unitId);
+    if (!u || u.kind !== 'peasant') return;
+    const spec = CONFIG.BUILDINGS[cmd.buildingType];
+    if (!spec || !spec.cost) return; // Hauptgebäude ist nicht baubar
+    if (!hasResources(player, spec.cost)) return;
+    payResources(player, spec.cost);
+    const b = makeBuilding(state, playerId, cmd.buildingType, cmd.x, cmd.y);
+    u.state = 'seekingBuild'; u.buildTargetId = b.id; u.targetId = null; u.targetX = null; u.targetY = null;
+  }
+
+  else if (cmd.type === 'train') {
+    const b = state.buildings[cmd.buildingId];
+    if (!b || b.ownerId !== playerId || b.buildProgress < 1) return;
+    const bSpec = CONFIG.BUILDINGS[b.type];
+    if (!bSpec.trains.includes(cmd.unitType)) return;
+    const uSpec = unitSpec(cmd.unitType);
+    if (!hasResources(player, uSpec.cost)) return;
+    payResources(player, uSpec.cost);
+    b.trainQueue.push({ unitType: cmd.unitType, timer: uSpec.trainTime });
+  }
+
+  else if (cmd.type === 'createHero') {
+    if (player.heroCreated) return;
+    if (!hasResources(player, CONFIG.HERO.createCost)) return;
+    payResources(player, CONFIG.HERO.createCost);
+    makeHero(state, playerId);
+  }
+
+  else if (cmd.type === 'reviveHero') {
+    const hero = state.units[player.heroId];
+    if (!hero || hero.alive || hero.reviving) return;
+    if (!hasResources(player, CONFIG.HERO.reviveCost)) return;
+    payResources(player, CONFIG.HERO.reviveCost);
+    hero.reviving = true; hero.reviveTimer = CONFIG.HERO.reviveTime;
   }
 
   else if (cmd.type === 'ability') {
+    const hero = state.units[player.heroId];
+    if (!hero || hero.kind !== 'hero' || !hero.alive) return;
     const spec = CONFIG.ABILITIES[cmd.abilityId];
     if (!spec) return;
     if (hero.level < spec.reqLevel) return;
@@ -211,52 +387,48 @@ function applyCommand(state, playerId, cmd) {
       hero.hp = Math.min(hero.maxHp, hero.hp + spec.base + spec.perLevel * hero.level);
     } else if (spec.kind === 'burst') {
       const target = nearestMonsterToPoint(state, cmd.x ?? hero.x, cmd.y ?? hero.y, spec.castRange);
-      if (!target) return; // kein Ziel in Reichweite -> Fähigkeit verpufft nicht ungenutzt
+      if (!target) return;
       target.hp -= hero.dmg * spec.multiplier;
       target.lastHitBy = playerId;
     } else if (spec.kind === 'aoe') {
       for (const id in state.monsters) {
         const m = state.monsters[id];
-        if (dist(m.x, m.y, hero.x, hero.y) <= spec.radius) {
-          m.hp -= hero.dmg * spec.multiplier;
-          m.lastHitBy = playerId;
-        }
+        if (dist(m.x, m.y, hero.x, hero.y) <= spec.radius) { m.hp -= hero.dmg * spec.multiplier; m.lastHitBy = playerId; }
       }
     }
     hero.mana -= spec.manaCost;
     hero.abilityCd[cmd.abilityId] = spec.cooldown;
   }
-
-  else if (cmd.type === 'buy') {
-    const item = CONFIG.SHOP[cmd.itemId];
-    const player = state.players[playerId];
-    if (!item || !player) return;
-    if (!isSafeZone(hero.x, hero.y)) return;
-    if (player.gold < item.cost) return;
-    player.gold -= item.cost;
-    if (item.kind === 'heal') hero.hp = Math.min(hero.maxHp, hero.hp + item.amount);
-    else if (item.kind === 'mana') hero.mana = Math.min(hero.maxMana, hero.mana + item.amount);
-    else if (item.kind === 'vigor') { hero.bonusHp += item.amount; hero.maxHp += item.amount; hero.hp += item.amount; }
-  }
 }
 
-// ---------------- Simulation (nur Host ruft das auf) ----------------
+// ---------------- Simulation (nur Server ruft das auf) ----------------
 
 function simulateTick(state, dt) {
   state.tick++;
 
-  for (const pid in state.heroes) simulateHero(state, state.heroes[pid], dt);
+  for (const id in state.units) simulateUnit(state, state.units[id], dt);
+  for (const id in state.buildings) simulateBuilding(state, state.buildings[id], dt);
   for (const camp of state.camps) simulateCamp(state, camp, dt);
   for (const id in state.monsters) simulateMonster(state, state.monsters[id], dt);
 
-  // Tote Monster entfernen, XP/Gold verteilen, Camp-Respawn anstoßen
+  for (const id in state.units) {
+    const u = state.units[id];
+    if (u.kind !== 'hero' && u.hp <= 0) delete state.units[id];
+  }
+  for (const id in state.buildings) {
+    const b = state.buildings[id];
+    if (b.buildProgress >= 1 && b.hp <= 0) delete state.buildings[id];
+  }
+
   for (const id in state.monsters) {
     const m = state.monsters[id];
     if (m.hp > 0) continue;
-    if (m.lastHitBy && state.heroes[m.lastHitBy]) {
+    if (m.lastHitBy && state.players[m.lastHitBy]) {
       const spec = CONFIG.MONSTER[m.type];
-      addXp(state.heroes[m.lastHitBy], spec.xp);
-      if (state.players[m.lastHitBy]) state.players[m.lastHitBy].gold += spec.gold;
+      const owner = state.players[m.lastHitBy];
+      owner.gold += spec.gold;
+      const hero = state.units[owner.heroId];
+      if (hero && hero.kind === 'hero') addXp(hero, spec.xp);
     }
     delete state.monsters[id];
     if (m.type === 'boss') { state.victory = true; state.boss = null; }
@@ -276,55 +448,146 @@ function moveToward(e, tx, ty, dt, speed) {
   return step >= d;
 }
 
+function simulateUnit(state, u, dt) {
+  if (u.kind === 'hero') { simulateHero(state, u, dt); return; }
+  const spec = unitSpec(u.kind);
+
+  if (u.state === 'moving') {
+    if (moveToward(u, u.targetX, u.targetY, dt, spec.speed)) u.state = 'idle';
+  }
+
+  else if (u.state === 'seeking') {
+    const target = state.monsters[u.targetId];
+    if (!target) { u.state = 'idle'; u.targetId = null; return; }
+    const r = spec.radius + monsterRadius(target) + spec.range;
+    if (dist(u.x, u.y, target.x, target.y) <= r) u.state = 'attacking';
+    else moveToward(u, target.x, target.y, dt, spec.speed);
+  }
+
+  else if (u.state === 'attacking') {
+    const target = state.monsters[u.targetId];
+    if (!target) { u.state = 'idle'; u.targetId = null; return; }
+    const r = spec.radius + monsterRadius(target) + spec.range;
+    if (dist(u.x, u.y, target.x, target.y) > r) { u.state = 'seeking'; return; }
+    u.atkTimer -= dt;
+    if (u.atkTimer <= 0) {
+      target.hp -= spec.dmg;
+      target.lastHitBy = u.ownerId;
+      u.atkTimer = spec.atkCooldown;
+    }
+  }
+
+  else if (u.kind === 'peasant' && u.state === 'seekingResource') {
+    const node = state.resourceNodes[u.targetId];
+    if (!node || node.amount <= 0) { u.state = 'idle'; u.targetId = null; return; }
+    const r = spec.radius + CONFIG.GATHER.range;
+    if (dist(u.x, u.y, node.x, node.y) <= r) { u.state = 'harvesting'; u._gatherTimer = CONFIG.GATHER.cycle; }
+    else moveToward(u, node.x, node.y, dt, spec.speed);
+  }
+
+  else if (u.kind === 'peasant' && u.state === 'harvesting') {
+    const node = state.resourceNodes[u.targetId];
+    if (!node || node.amount <= 0) { u.state = 'returning'; u._returnResourceId = u.targetId; u.targetId = null; return; }
+    u._gatherTimer -= dt;
+    if (u._gatherTimer <= 0) {
+      const amt = node.type === 'gold' ? CONFIG.GATHER.goldPerCycle : CONFIG.GATHER.woodPerCycle;
+      const take = Math.min(amt, node.amount, CONFIG.GATHER.carryCap);
+      node.amount -= take;
+      u.carrying = { type: node.type, amount: take };
+      const wasResourceId = u.targetId;
+      u.state = 'returning'; u._returnResourceId = wasResourceId; u.targetId = null;
+      if (node.amount <= 0) delete state.resourceNodes[wasResourceId];
+    }
+  }
+
+  else if (u.kind === 'peasant' && u.state === 'returning') {
+    const th = nearestTownhall(state, u.ownerId, u.x, u.y);
+    if (!th) { u.state = 'idle'; return; }
+    const r = spec.radius + buildingRadius(th) + 4;
+    if (dist(u.x, u.y, th.x, th.y) <= r) {
+      if (u.carrying) {
+        const player = state.players[u.ownerId];
+        if (u.carrying.type === 'gold') player.gold += u.carrying.amount;
+        else player.wood += u.carrying.amount;
+        u.carrying = null;
+      }
+      const node = state.resourceNodes[u._returnResourceId];
+      if (node && node.amount > 0) { u.state = 'seekingResource'; u.targetId = u._returnResourceId; }
+      else u.state = 'idle';
+      u._returnResourceId = null;
+    } else {
+      moveToward(u, th.x, th.y, dt, spec.speed);
+    }
+  }
+
+  else if (u.kind === 'peasant' && u.state === 'seekingBuild') {
+    const b = state.buildings[u.buildTargetId];
+    if (!b || b.buildProgress >= 1) { u.state = 'idle'; u.buildTargetId = null; return; }
+    if (dist(u.x, u.y, b.x, b.y) <= spec.buildRange) u.state = 'building';
+    else moveToward(u, b.x, b.y, dt, spec.speed);
+  }
+
+  else if (u.kind === 'peasant' && u.state === 'building') {
+    const b = state.buildings[u.buildTargetId];
+    if (!b) { u.state = 'idle'; u.buildTargetId = null; return; }
+    const bSpec = CONFIG.BUILDINGS[b.type];
+    b.buildProgress = Math.min(1, b.buildProgress + dt / bSpec.buildTime);
+    b.hp = Math.max(1, Math.round(bSpec.hp * b.buildProgress));
+    if (b.buildProgress >= 1) { b.hp = b.maxHp; u.state = 'idle'; u.buildTargetId = null; }
+  }
+}
+
 function simulateHero(state, hero, dt) {
   for (const k in hero.abilityCd) hero.abilityCd[k] = Math.max(0, hero.abilityCd[k] - dt);
-  // Mana-Regeneration
-  hero.mana = Math.min(hero.maxMana, hero.mana + 3 * dt);
+  if (hero.alive) hero.mana = Math.min(hero.maxMana, hero.mana + 3 * dt);
 
   if (!hero.alive) {
-    hero.respawnTimer -= dt;
-    if (hero.respawnTimer <= 0) {
-      const stats = heroLevelStats(hero.level);
-      hero.maxHp = stats.maxHp + hero.bonusHp;
-      hero.maxMana = stats.maxMana;
-      hero.hp = hero.maxHp; hero.mana = hero.maxMana;
-      hero.x = CONFIG.ALTAR.x * CONFIG.TILE; hero.y = CONFIG.ALTAR.y * CONFIG.TILE;
-      hero.alive = true; hero.state = 'idle'; hero.targetId = null;
+    if (hero.reviving) {
+      hero.reviveTimer -= dt;
+      if (hero.reviveTimer <= 0) {
+        const stats = heroLevelStats(hero.level);
+        hero.maxHp = stats.maxHp + hero.bonusHp; hero.maxMana = stats.maxMana;
+        hero.hp = hero.maxHp; hero.mana = hero.maxMana;
+        const th = nearestTownhall(state, hero.ownerId, hero.x, hero.y);
+        if (th) { hero.x = th.x + 46; hero.y = th.y; }
+        hero.alive = true; hero.reviving = false; hero.state = 'idle'; hero.targetId = null;
+      }
     }
     return;
   }
 
   const H = CONFIG.HERO;
-
   if (hero.state === 'moving') {
-    const arrived = moveToward(hero, hero.targetX, hero.targetY, dt, H.speed);
-    if (arrived) hero.state = 'idle';
+    if (moveToward(hero, hero.targetX, hero.targetY, dt, H.speed)) hero.state = 'idle';
   } else if (hero.state === 'seeking') {
     const target = state.monsters[hero.targetId];
     if (!target) { hero.state = 'idle'; hero.targetId = null; return; }
     const r = H.radius + monsterRadius(target) + H.range;
-    const d = dist(hero.x, hero.y, target.x, target.y);
-    if (d <= r) hero.state = 'attacking';
+    if (dist(hero.x, hero.y, target.x, target.y) <= r) hero.state = 'attacking';
     else moveToward(hero, target.x, target.y, dt, H.speed);
   } else if (hero.state === 'attacking') {
     const target = state.monsters[hero.targetId];
     if (!target) { hero.state = 'idle'; hero.targetId = null; return; }
     const r = H.radius + monsterRadius(target) + H.range;
-    const d = dist(hero.x, hero.y, target.x, target.y);
-    if (d > r) { hero.state = 'seeking'; return; }
+    if (dist(hero.x, hero.y, target.x, target.y) > r) { hero.state = 'seeking'; return; }
     hero.atkTimer -= dt;
-    if (hero.atkTimer <= 0) {
-      target.hp -= hero.dmg;
-      target.lastHitBy = hero.ownerId;
-      hero.atkTimer = H.atkCooldown;
-    }
+    if (hero.atkTimer <= 0) { target.hp -= hero.dmg; target.lastHitBy = hero.ownerId; hero.atkTimer = H.atkCooldown; }
   }
 
   if (hero.hp <= 0 && hero.alive) {
-    hero.alive = false;
-    hero.hp = 0;
-    hero.respawnTimer = H.respawnTime;
-    hero.state = 'idle'; hero.targetId = null;
+    hero.alive = false; hero.hp = 0; hero.state = 'idle'; hero.targetId = null;
+  }
+}
+
+function simulateBuilding(state, b, dt) {
+  if (b.buildProgress < 1 || b.trainQueue.length === 0) return;
+  const job = b.trainQueue[0];
+  job.timer -= dt;
+  if (job.timer <= 0) {
+    b.trainQueue.shift();
+    const ang = Math.random() * Math.PI * 2;
+    const r = buildingRadius(b) + 20;
+    makeUnit(state, b.ownerId, job.unitType, b.x + Math.cos(ang) * r, b.y + Math.sin(ang) * r);
   }
 }
 
@@ -339,107 +602,126 @@ function simulateMonster(state, m, dt) {
 
   if (m.state === 'idle') {
     let best = null, bestD = spec.aggro;
-    for (const pid in state.heroes) {
-      const h = state.heroes[pid];
-      if (!h.alive || isSafeZone(h.x, h.y)) continue;
-      const d = dist(m.x, m.y, h.x, h.y);
-      if (d <= bestD) { best = h; bestD = d; }
+    for (const id in state.units) {
+      const u = state.units[id];
+      if (u.kind === 'hero' && !u.alive) continue;
+      const d = dist(m.x, m.y, u.x, u.y);
+      if (d <= bestD) { best = u; bestD = d; }
     }
-    if (best) { m.state = 'seeking'; m.targetId = best.ownerId; }
+    if (best) { m.state = 'seeking'; m.targetId = best.id; }
     return;
   }
 
   if (m.state === 'seeking' || m.state === 'attacking') {
-    const hero = state.heroes[m.targetId];
+    const target = state.units[m.targetId];
     const leashDist = dist(m.x, m.y, m.spawnX, m.spawnY);
-    if (!hero || !hero.alive || leashDist > spec.leash || isSafeZone(hero.x, hero.y)) {
+    if (!target || (target.kind === 'hero' && !target.alive) || leashDist > spec.leash) {
       m.state = 'returning'; m.targetId = null; return;
     }
-    const r = monsterRadius(m) + CONFIG.HERO.radius + spec.range;
-    const d = dist(m.x, m.y, hero.x, hero.y);
+    const r = monsterRadius(m) + unitRadius(target) + spec.range;
+    const d = dist(m.x, m.y, target.x, target.y);
     if (d <= r) {
       m.state = 'attacking';
       m.atkTimer -= dt;
-      if (m.atkTimer <= 0) {
-        hero.hp -= spec.dmg;
-        m.atkTimer = spec.atkCooldown;
-      }
+      if (m.atkTimer <= 0) { target.hp -= spec.dmg; m.atkTimer = spec.atkCooldown; }
     } else {
       m.state = 'seeking';
-      moveToward(m, hero.x, hero.y, dt, spec.speed);
+      moveToward(m, target.x, target.y, dt, spec.speed);
     }
     return;
   }
 
   if (m.state === 'returning') {
     const arrived = moveToward(m, m.spawnX, m.spawnY, dt, spec.speed);
-    if (m.hp < m.maxHp) m.hp = Math.min(m.maxHp, m.hp + spec.hp * dt * 0.1);
+    if (m.hp < m.maxHp) m.hp = Math.min(m.maxHp, m.hp + spec.hp * dt * 0.08);
     if (arrived) m.state = 'idle';
   }
 }
 
 // ---------------- Rendering (jeder Client ruft das auf) ----------------
 
-function renderGame(ctx, state, localPlayerId, hoverTarget) {
+function renderGame(ctx, state, localPlayerId, hoverTarget, selection) {
   const W = CONFIG.MAP_W * CONFIG.TILE, H = CONFIG.MAP_H * CONFIG.TILE;
   ctx.clearRect(0, 0, W, H);
-
-  // Boden
   ctx.fillStyle = '#2e3a22';
   ctx.fillRect(0, 0, W, H);
-  ctx.strokeStyle = 'rgba(0,0,0,0.08)';
-  for (let x = 0; x <= CONFIG.MAP_W; x++) { ctx.beginPath(); ctx.moveTo(x*CONFIG.TILE,0); ctx.lineTo(x*CONFIG.TILE,H); ctx.stroke(); }
-  for (let y = 0; y <= CONFIG.MAP_H; y++) { ctx.beginPath(); ctx.moveTo(0,y*CONFIG.TILE); ctx.lineTo(W,y*CONFIG.TILE); ctx.stroke(); }
+  ctx.strokeStyle = 'rgba(0,0,0,0.07)';
+  for (let x = 0; x <= CONFIG.MAP_W; x++) { ctx.beginPath(); ctx.moveTo(x * CONFIG.TILE, 0); ctx.lineTo(x * CONFIG.TILE, H); ctx.stroke(); }
+  for (let y = 0; y <= CONFIG.MAP_H; y++) { ctx.beginPath(); ctx.moveTo(0, y * CONFIG.TILE); ctx.lineTo(W, y * CONFIG.TILE); ctx.stroke(); }
 
-  // Sicherheitszone / Altar
-  const a = CONFIG.ALTAR;
-  const ax = a.x * CONFIG.TILE, ay = a.y * CONFIG.TILE;
-  ctx.fillStyle = 'rgba(212,168,58,0.10)';
-  ctx.beginPath(); ctx.arc(ax, ay, a.safeRadius, 0, Math.PI*2); ctx.fill();
-  ctx.strokeStyle = 'rgba(212,168,58,0.35)'; ctx.lineWidth = 1.5;
-  ctx.beginPath(); ctx.arc(ax, ay, a.safeRadius, 0, Math.PI*2); ctx.stroke();
-  ctx.fillStyle = '#d4a83a';
-  ctx.beginPath(); ctx.moveTo(ax, ay-16); ctx.lineTo(ax+14, ay+10); ctx.lineTo(ax-14, ay+10); ctx.closePath(); ctx.fill();
-  ctx.strokeStyle = '#7a5c1c'; ctx.lineWidth = 2; ctx.stroke();
-  ctx.fillStyle = '#3a2f14'; ctx.font = 'bold 10px sans-serif'; ctx.textAlign = 'center';
-  ctx.fillText('ALTAR', ax, ay + 26);
+  for (const id in state.resourceNodes) {
+    const r = state.resourceNodes[id];
+    if (r.type === 'gold') {
+      ctx.fillStyle = '#d4a83a';
+      ctx.beginPath(); ctx.arc(r.x, r.y, 13, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#7a5c1c'; ctx.lineWidth = 2; ctx.stroke();
+    } else {
+      ctx.fillStyle = '#355c2a';
+      ctx.beginPath(); ctx.arc(r.x, r.y, 9, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#1f3a18'; ctx.lineWidth = 1.5; ctx.stroke();
+    }
+  }
 
-  // Boss-Lair Markierung
   const lair = CONFIG.BOSS_LAIR;
   ctx.strokeStyle = 'rgba(120,20,40,0.5)'; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.arc(lair.x*CONFIG.TILE, lair.y*CONFIG.TILE, 40, 0, Math.PI*2); ctx.stroke();
+  ctx.beginPath(); ctx.arc(lair.x * CONFIG.TILE, lair.y * CONFIG.TILE, 44, 0, Math.PI * 2); ctx.stroke();
 
-  // Monster
+  for (const id in state.buildings) {
+    const b = state.buildings[id];
+    const color = CONFIG.PLAYER_COLORS[state.players[b.ownerId]?.colorIndex ?? 0];
+    const r = buildingRadius(b);
+    const isSelected = selection && selection.kind === 'building' && selection.id === b.id;
+    ctx.globalAlpha = b.buildProgress < 1 ? 0.55 : 1;
+    ctx.fillStyle = color;
+    ctx.fillRect(b.x - r, b.y - r, r * 2, r * 2);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = isSelected ? '#f0c96a' : 'rgba(0,0,0,0.5)';
+    ctx.lineWidth = isSelected ? 2.5 : 1.5;
+    ctx.strokeRect(b.x - r, b.y - r, r * 2, r * 2);
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 9px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(CONFIG.BUILDINGS[b.type].name, b.x, b.y + 3);
+    if (b.buildProgress < 1) {
+      ctx.fillStyle = '#111'; ctx.font = '9px sans-serif';
+      ctx.fillText(Math.round(b.buildProgress * 100) + '%', b.x, b.y + 15);
+    }
+    drawHpBar(ctx, b.x, b.y - r - 8, r * 2, b.hp, b.maxHp);
+  }
+
   for (const id in state.monsters) {
     const m = state.monsters[id];
     const spec = CONFIG.MONSTER[m.type];
     const r = spec.radius;
     ctx.fillStyle = spec.color;
-    ctx.beginPath(); ctx.arc(m.x, m.y, r, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(m.x, m.y, r, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = hoverTarget === m.id ? '#f0c96a' : 'rgba(0,0,0,0.5)';
     ctx.lineWidth = hoverTarget === m.id ? 2.5 : 1;
-    ctx.beginPath(); ctx.arc(m.x, m.y, r+1.5, 0, Math.PI*2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(m.x, m.y, r + 1.5, 0, Math.PI * 2); ctx.stroke();
     if (m.type === 'boss') {
       ctx.fillStyle = '#f0c96a'; ctx.font = 'bold 10px sans-serif'; ctx.textAlign = 'center';
       ctx.fillText('OGER-KÖNIG', m.x, m.y - r - 12);
     }
-    drawHpBar(ctx, m.x, m.y - r - 8, r*2.4, m.hp, m.maxHp);
+    drawHpBar(ctx, m.x, m.y - r - 8, r * 2.4, m.hp, m.maxHp);
   }
 
-  // Helden
-  for (const pid in state.heroes) {
-    const h = state.heroes[pid];
-    if (!h.alive) continue;
-    const color = CONFIG.PLAYER_COLORS[state.players[pid]?.colorIndex ?? 0];
-    const r = CONFIG.HERO.radius;
+  for (const id in state.units) {
+    const u = state.units[id];
+    if (u.kind === 'hero' && !u.alive) continue;
+    const color = CONFIG.PLAYER_COLORS[state.players[u.ownerId]?.colorIndex ?? 0];
+    const r = unitRadius(u);
+    const isSelected = selection && selection.kind === 'unit' && selection.id === u.id;
     ctx.fillStyle = color;
-    ctx.beginPath(); ctx.arc(h.x, h.y, r, 0, Math.PI*2); ctx.fill();
-    ctx.strokeStyle = pid === localPlayerId ? '#f0c96a' : 'rgba(0,0,0,0.5)';
-    ctx.lineWidth = pid === localPlayerId ? 2.5 : 1.5;
-    ctx.beginPath(); ctx.arc(h.x, h.y, r+1.5, 0, Math.PI*2); ctx.stroke();
-    ctx.fillStyle = '#fff'; ctx.font = 'bold 9px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText(h.level, h.x, h.y + 3);
-    drawHpBar(ctx, h.x, h.y - r - 8, r*2.4, h.hp, h.maxHp);
+    ctx.beginPath(); ctx.arc(u.x, u.y, r, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = isSelected ? '#f0c96a' : (u.ownerId === localPlayerId ? 'rgba(255,255,255,0.6)' : 'rgba(0,0,0,0.5)');
+    ctx.lineWidth = isSelected ? 2.5 : 1.3;
+    ctx.beginPath(); ctx.arc(u.x, u.y, r + 1.5, 0, Math.PI * 2); ctx.stroke();
+    if (u.kind === 'hero') {
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 9px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(u.level, u.x, u.y + 3);
+    } else if (u.kind === 'peasant' && u.carrying) {
+      ctx.fillStyle = u.carrying.type === 'gold' ? '#d4a83a' : '#355c2a';
+      ctx.beginPath(); ctx.arc(u.x, u.y - r - 4, 3, 0, Math.PI * 2); ctx.fill();
+    }
+    drawHpBar(ctx, u.x, u.y - r - 8, r * 2.4, u.hp, u.maxHp);
   }
 
   ctx.textAlign = 'left';
@@ -450,10 +732,12 @@ function drawHpBar(ctx, cx, y, width, hp, maxHp) {
   const w = Math.max(18, width);
   const pct = Math.max(0, hp / maxHp);
   ctx.fillStyle = '#1c1610';
-  ctx.fillRect(cx - w/2, y, w, 4);
+  ctx.fillRect(cx - w / 2, y, w, 4);
   ctx.fillStyle = pct > 0.5 ? '#4bb56b' : pct > 0.25 ? '#d4a83a' : '#c94838';
-  ctx.fillRect(cx - w/2, y, w * pct, 4);
+  ctx.fillRect(cx - w / 2, y, w * pct, 4);
 }
+
+// ---------------- Klick-Hilfsfunktionen (nur Client ruft das auf) ----------------
 
 function monsterAt(state, x, y) {
   let best = null, bestD = Infinity;
@@ -466,16 +750,48 @@ function monsterAt(state, x, y) {
   return best;
 }
 
+function unitAt(state, x, y, ownerId) {
+  let best = null, bestD = Infinity;
+  for (const id in state.units) {
+    const u = state.units[id];
+    if (ownerId && u.ownerId !== ownerId) continue;
+    if (u.kind === 'hero' && !u.alive) continue;
+    const r = unitRadius(u);
+    const d = dist(u.x, u.y, x, y);
+    if (d <= r + 4 && d < bestD) { best = u; bestD = d; }
+  }
+  return best;
+}
+
+function buildingAt(state, x, y, ownerId) {
+  let best = null, bestD = Infinity;
+  for (const id in state.buildings) {
+    const b = state.buildings[id];
+    if (ownerId && b.ownerId !== ownerId) continue;
+    const r = buildingRadius(b);
+    if (x >= b.x - r && x <= b.x + r && y >= b.y - r && y <= b.y + r) {
+      const d = dist(b.x, b.y, x, y);
+      if (d < bestD) { best = b; bestD = d; }
+    }
+  }
+  return best;
+}
+
+function resourceAt(state, x, y) {
+  let best = null, bestD = Infinity;
+  for (const id in state.resourceNodes) {
+    const r = state.resourceNodes[id];
+    const rad = r.type === 'gold' ? 13 : 9;
+    const d = dist(r.x, r.y, x, y);
+    if (d <= rad + 4 && d < bestD) { best = r; bestD = d; }
+  }
+  return best;
+}
+
 // ============================================================
-// Diese Datei wird jetzt an zwei Stellen geladen:
-//  - im Browser per <script> (alles landet auf window/global scope)
-//  - auf dem Server per require('./game.js') als autoritative Simulation
-// Der Export unten passiert nur, wenn ein CommonJS-`module` existiert
-// (also nur in Node), im Browser bleibt er wirkungslos.
+// Node-Export (nur wirksam auf dem Server, im Browser bleibt
+// `module` undefined und dieser Block hat keine Wirkung).
 // ============================================================
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = {
-    CONFIG, createInitialState, applyCommand, simulateTick,
-    isSafeZone, monsterAt, dist,
-  };
+  module.exports = { CONFIG, createInitialState, applyCommand, simulateTick };
 }
