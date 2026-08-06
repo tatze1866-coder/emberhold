@@ -1,5 +1,5 @@
 // ============================================================
-// Emberhold — main.js: verbindet Lobby-UI, Netzwerk und Spiel
+// Emberhold RTS — main.js: verbindet Lobby-UI, Netzwerk und Spiel
 // ============================================================
 
 const Game = {
@@ -8,6 +8,9 @@ const Game = {
   canvas: null,
   ctx: null,
   _lastMouse: null,
+  selection: null,      // { kind: 'unit'|'building', id }
+  placingBuilding: null, // Baustellentyp ('barracks', ...) während Platzierung
+  statusMsg: '',
 };
 
 // -------------------- DOM --------------------
@@ -31,19 +34,19 @@ const btnStartGame = el('#btn-start-game');
 const roomStatus = el('#room-status');
 const nameInput = el('#name-input');
 
-let myName = 'Held';
+let myName = 'Anführer';
 
-nameInput.addEventListener('input', () => { myName = nameInput.value.trim() || 'Held'; });
+nameInput.addEventListener('input', () => { myName = nameInput.value.trim() || 'Anführer'; });
 
 // -------------------- Lobby-Handler --------------------
 
 el('#btn-host').addEventListener('click', () => {
   lobbyStatus.textContent = 'Erstelle Raum …';
-  Net.hostGame(myName, (err, id) => {
+  Net.hostGame(myName, (err, code) => {
     if (err) { lobbyStatus.textContent = 'Fehler: ' + err.message; return; }
     lobbyMenu.classList.add('hidden');
     lobbyRoom.classList.remove('hidden');
-    roomCodeValue.textContent = id;
+    roomCodeValue.textContent = code;
     btnStartGame.classList.remove('hidden');
   });
 });
@@ -56,8 +59,8 @@ el('#btn-join').addEventListener('click', () => {
     if (err) { lobbyStatus.textContent = 'Verbindung fehlgeschlagen: ' + err.message; return; }
     lobbyMenu.classList.add('hidden');
     lobbyRoom.classList.remove('hidden');
-    roomCodeValue.textContent = code;
-    roomStatus.textContent = 'Warte auf Spielstart durch den Host …';
+    roomCodeValue.textContent = Net.roomCode;
+    roomStatus.textContent = 'Warte auf Spielstart durch den Ersteller …';
   });
 });
 
@@ -78,9 +81,7 @@ Net.onPlayerListChange = (players) => {
     li.appendChild(label);
     playerListEl.appendChild(li);
   });
-  if (Net.isHost) {
-    btnStartGame.disabled = players.length < 1;
-  }
+  if (Net.isHost) btnStartGame.disabled = players.length < 1;
 };
 
 btnStartGame.addEventListener('click', () => {
@@ -91,27 +92,24 @@ btnStartGame.addEventListener('click', () => {
   Net.hostStartGame();
 });
 
-// Der Server simuliert das Spiel für alle gleich — auch für den
-// Spieler, der den Raum erstellt hat. 'start' und 'state' kommen
-// für jeden Client per WebSocket vom Server.
+// Der Server simuliert das Spiel für alle gleich (auch für den Raum-
+// Ersteller) — 'start' und 'state' kommen für jeden Client per WebSocket.
 Net.onStart = (players) => { startGame(players); };
 Net.onDisconnect = () => {
   roomStatus.textContent = 'Verbindung zum Server verloren.';
 };
 
-// -------------------- Spielstart --------------------
-
 function startGame(players) {
   Game.localPlayerId = Net.localPlayerId;
   Game.state = createInitialState(players); // Platzhalter bis erster 'state' vom Server ankommt
-  Net.onState = (state) => { Game.state = state; };
+  Net.onState = (state) => { Game.state = state; refreshCommandPanel(); };
   Net.onGameOver = () => endGame();
   enterGameScreen();
 }
 
 function endGame() {
   el('#gameover-title').textContent = 'SIEG';
-  el('#gameover-text').textContent = 'Ihr habt den Oger-König gemeinsam besiegt!';
+  el('#gameover-text').textContent = 'Ihr habt gemeinsam den Oger-König besiegt!';
   showScreen('gameover');
 }
 
@@ -139,36 +137,90 @@ function canvasCoords(evt) {
 
 function setupInput() {
   const c = Game.canvas;
-  c.addEventListener('contextmenu', e => e.preventDefault());
-
+  c.addEventListener('contextmenu', e => { e.preventDefault(); cancelPlacement(); });
   c.addEventListener('mousemove', e => { Game._lastMouse = canvasCoords(e); });
-
   c.addEventListener('mousedown', e => {
-    // Linksklick bewegt den Helden (bequemer als Rechtsklick-only)
     if (e.button !== 0) return;
     handleClick(canvasCoords(e));
   });
 
-  c.addEventListener('contextmenu', e => {
-    handleClick(canvasCoords(e));
-  });
-
   window.addEventListener('keydown', e => {
-    if (e.key === '1') useAbility('strike');
-    else if (e.key === '2') useAbility('heal');
-    else if (e.key === '3') useAbility('nova');
+    if (e.key === 'Escape') { cancelPlacement(); return; }
+    if (Game.selection && Game.selection.kind === 'unit') {
+      const u = Game.state.units[Game.selection.id];
+      if (u && u.kind === 'hero') {
+        if (e.key === '1') useAbility('strike');
+        else if (e.key === '2') useAbility('heal');
+        else if (e.key === '3') useAbility('nova');
+      }
+    }
   });
+}
+
+function cancelPlacement() {
+  if (Game.placingBuilding) { Game.placingBuilding = null; setStatus(''); }
+}
+
+function setStatus(msg) {
+  Game.statusMsg = msg;
+  el('#status-line').textContent = msg;
 }
 
 function handleClick(pt) {
   const state = Game.state;
   if (!state) return;
-  const target = monsterAt(state, pt.x, pt.y);
-  if (target) {
-    Net.sendCommand({ type: 'attack', targetId: target.id });
-  } else {
-    Net.sendCommand({ type: 'move', x: pt.x, y: pt.y });
+
+  if (Game.placingBuilding) {
+    const peasant = Game.selection && Game.selection.kind === 'unit' ? state.units[Game.selection.id] : null;
+    if (!peasant || peasant.kind !== 'peasant' || peasant.ownerId !== Game.localPlayerId) {
+      setStatus('Wähle zuerst einen eigenen Bauern aus.');
+      Game.placingBuilding = null;
+      return;
+    }
+    Net.sendCommand({ type: 'build', unitId: peasant.id, buildingType: Game.placingBuilding, x: pt.x, y: pt.y });
+    Game.placingBuilding = null;
+    setStatus('');
+    return;
   }
+
+  const monster = monsterAt(state, pt.x, pt.y);
+  if (monster) {
+    if (Game.selection && Game.selection.kind === 'unit') {
+      Net.sendCommand({ type: 'attackTarget', unitId: Game.selection.id, targetId: monster.id });
+    }
+    return;
+  }
+
+  const ownUnit = unitAt(state, pt.x, pt.y, Game.localPlayerId);
+  if (ownUnit) { selectEntity('unit', ownUnit.id); return; }
+
+  const resource = resourceAt(state, pt.x, pt.y);
+  if (resource) {
+    if (Game.selection && Game.selection.kind === 'unit') {
+      const u = state.units[Game.selection.id];
+      if (u && u.kind === 'peasant') Net.sendCommand({ type: 'gather', unitId: u.id, resourceId: resource.id });
+    }
+    return;
+  }
+
+  const ownBuilding = buildingAt(state, pt.x, pt.y, Game.localPlayerId);
+  if (ownBuilding) { selectEntity('building', ownBuilding.id); return; }
+
+  // Sonstiges Gebäude oder leerer Boden
+  const anyBuilding = buildingAt(state, pt.x, pt.y, null);
+  if (anyBuilding) return;
+
+  if (Game.selection && Game.selection.kind === 'unit') {
+    Net.sendCommand({ type: 'move', unitId: Game.selection.id, x: pt.x, y: pt.y });
+  } else {
+    selectEntity(null, null);
+  }
+}
+
+function selectEntity(kind, id) {
+  Game.selection = kind ? { kind, id } : null;
+  Game.placingBuilding = null;
+  refreshCommandPanel();
 }
 
 function useAbility(abilityId) {
@@ -176,16 +228,12 @@ function useAbility(abilityId) {
   Net.sendCommand({ type: 'ability', abilityId, x: pt.x, y: pt.y });
 }
 
-function buyItem(itemId) {
-  Net.sendCommand({ type: 'buy', itemId });
-}
-
 // -------------------- Render-Loop --------------------
 
 function renderLoop() {
   if (Game.state) {
     const hoverTarget = Game._lastMouse ? monsterAt(Game.state, Game._lastMouse.x, Game._lastMouse.y)?.id : null;
-    renderGame(Game.ctx, Game.state, Game.localPlayerId, hoverTarget);
+    renderGame(Game.ctx, Game.state, Game.localPlayerId, hoverTarget, Game.selection);
   }
   requestAnimationFrame(renderLoop);
 }
@@ -196,64 +244,128 @@ function updateHud() {
   const state = Game.state;
   if (!state) return;
   const me = state.players[Game.localPlayerId];
-  const hero = state.heroes[Game.localPlayerId];
-  if (me) el('#hud-gold').textContent = Math.floor(me.gold);
+  if (me) {
+    el('#hud-gold').textContent = Math.floor(me.gold);
+    el('#hud-wood').textContent = Math.floor(me.wood);
+  }
 
   const dot = el('#hud-connection-dot');
   const connected = !!(Net.ws && Net.ws.readyState === WebSocket.OPEN);
   dot.classList.toggle('bad', !connected);
-  el('#hud-connection-text').textContent = connected ? (Net.isHost ? 'Host' : 'Verbunden') : 'Getrennt';
+  el('#hud-connection-text').textContent = connected ? (Net.isHost ? 'Ersteller' : 'Verbunden') : 'Getrennt';
 
-  if (hero) renderHeroPanel(hero, me);
-  renderShopPanel(hero, me);
-  renderDeathOverlay(hero);
+  if (me && me.heroCreated) {
+    const hero = state.units[me.heroId];
+    if (hero && !hero.alive && !hero.reviving) setStatus('Dein Held ist gefallen — am Hauptgebäude wiederbeleben.');
+  }
+
+  refreshCommandPanel();
 }
 
-function renderHeroPanel(hero, me) {
-  el('#hero-level').textContent = 'Level ' + hero.level;
-  el('#hud-hp-fill').style.width = (100 * Math.max(0, hero.hp) / hero.maxHp).toFixed(0) + '%';
-  el('#hud-hp-text').textContent = `${Math.max(0, Math.round(hero.hp))} / ${hero.maxHp}`;
-  el('#hud-mana-fill').style.width = (100 * hero.mana / hero.maxMana).toFixed(0) + '%';
-  el('#hud-mana-text').textContent = `${Math.round(hero.mana)} / ${hero.maxMana}`;
-  el('#hud-xp-fill').style.width = (100 * hero.xp / hero.xpNext).toFixed(0) + '%';
+// -------------------- Kontextabhängiges Kommandopanel --------------------
 
-  Object.entries(CONFIG.ABILITIES).forEach(([id, spec]) => {
-    const btn = el('#ability-' + id);
-    const locked = hero.level < spec.reqLevel;
-    const cd = hero.abilityCd[id];
-    btn.disabled = locked || cd > 0 || hero.mana < spec.manaCost || !hero.alive;
-    btn.querySelector('.ability-cd').textContent = locked ? `Lvl ${spec.reqLevel}` : (cd > 0 ? Math.ceil(cd) + 's' : '');
-    btn.classList.toggle('locked', locked);
-  });
-}
+function refreshCommandPanel() {
+  const panel = el('#command-panel');
+  const state = Game.state;
+  if (!state) return;
 
-function renderShopPanel(hero, me) {
-  const panel = el('#shop-panel');
-  if (!hero || !hero.alive || !isSafeZone(hero.x, hero.y)) {
-    panel.classList.add('hidden');
+  let selected = null;
+  if (Game.selection) {
+    selected = Game.selection.kind === 'unit' ? state.units[Game.selection.id] : state.buildings[Game.selection.id];
+    if (!selected) { Game.selection = null; }
+  }
+
+  if (!selected) {
+    panel.innerHTML = '<p class="panel-hint">Klicke einen eigenen Bauern, Soldaten, Helden oder ein Gebäude an.</p>';
     return;
   }
-  panel.classList.remove('hidden');
-  Object.entries(CONFIG.SHOP).forEach(([id, item]) => {
-    const btn = el('#shop-' + id);
-    if (btn) btn.disabled = me.gold < item.cost;
-  });
-}
 
-function renderDeathOverlay(hero) {
-  const overlay = el('#death-overlay');
-  if (hero && !hero.alive) {
-    overlay.classList.remove('hidden');
-    el('#death-timer').textContent = Math.ceil(hero.respawnTimer);
-  } else {
-    overlay.classList.add('hidden');
+  const isMine = selected.ownerId === Game.localPlayerId;
+  const me = state.players[Game.localPlayerId];
+  let html = '';
+
+  if (Game.selection.kind === 'unit') {
+    const label = selected.kind === 'peasant' ? 'Bauer' : selected.kind === 'footman' ? 'Fußsoldat' : 'Held';
+    html += `<div class="sel-info">${label}${selected.kind === 'hero' ? ' · Level ' + selected.level : ''} — HP ${Math.max(0, Math.round(selected.hp))}/${selected.maxHp}</div>`;
+
+    if (selected.kind === 'hero') {
+      if (!selected.alive) {
+        html += `<div class="panel-hint">${selected.reviving ? 'Wird wiederbelebt … ' + Math.ceil(selected.reviveTimer) + 's' : 'Held gefallen.'}</div>`;
+      } else {
+        html += `<div class="bar-group"><div class="bar-track mana-track"><div class="bar-fill mana-fill" style="width:${(100 * selected.mana / selected.maxMana).toFixed(0)}%"></div></div><span class="bar-text">${Math.round(selected.mana)}/${selected.maxMana} Mana</span></div>`;
+        html += '<div class="ability-panel">';
+        Object.entries(CONFIG.ABILITIES).forEach(([id, spec]) => {
+          const locked = selected.level < spec.reqLevel;
+          const cd = selected.abilityCd[id];
+          const disabled = locked || cd > 0 || selected.mana < spec.manaCost;
+          html += `<button class="ability-btn ${locked ? 'locked' : ''}" data-ability="${id}" ${disabled ? 'disabled' : ''}>
+            <span class="ability-key">${spec.key}</span>
+            <span class="ability-name">${spec.name}</span>
+            <span class="ability-cd">${locked ? 'Lvl ' + spec.reqLevel : (cd > 0 ? Math.ceil(cd) + 's' : '')}</span>
+          </button>`;
+        });
+        html += '</div>';
+      }
+    }
+
+    if (isMine && selected.kind === 'peasant') {
+      const spec = CONFIG.BUILDINGS.barracks;
+      const affordable = me.gold >= spec.cost.gold && me.wood >= spec.cost.wood;
+      html += `<div class="cmd-panel">
+        <button class="cmd-btn" data-place="barracks" ${affordable ? '' : 'disabled'}>Kaserne bauen <span class="cost">${spec.cost.gold}g / ${spec.cost.wood}h</span></button>
+      </div>`;
+    }
   }
+
+  else if (Game.selection.kind === 'building') {
+    const bSpec = CONFIG.BUILDINGS[selected.type];
+    html += `<div class="sel-info">${bSpec.name} — HP ${Math.round(selected.hp)}/${selected.maxHp}${selected.buildProgress < 1 ? ' · im Bau (' + Math.round(selected.buildProgress * 100) + '%)' : ''}</div>`;
+
+    if (isMine && selected.buildProgress >= 1) {
+      html += '<div class="cmd-panel">';
+      if (selected.type === 'townhall') {
+        const pCost = CONFIG.PEASANT.cost;
+        html += `<button class="cmd-btn" data-train="peasant" data-building="${selected.id}" ${me.gold >= pCost.gold ? '' : 'disabled'}>Bauer ausbilden <span class="cost">${pCost.gold}g</span></button>`;
+        if (!me.heroCreated) {
+          const hc = CONFIG.HERO.createCost;
+          html += `<button class="cmd-btn" data-hero-create="1" ${me.gold >= hc.gold ? '' : 'disabled'}>Held erstellen <span class="cost">${hc.gold}g</span></button>`;
+        } else {
+          const hero = state.units[me.heroId];
+          if (hero && !hero.alive && !hero.reviving) {
+            const rc = CONFIG.HERO.reviveCost;
+            html += `<button class="cmd-btn" data-hero-revive="1" ${me.gold >= rc.gold ? '' : 'disabled'}>Held wiederbeleben <span class="cost">${rc.gold}g</span></button>`;
+          } else if (hero && hero.reviving) {
+            html += `<div class="panel-hint">Wiederbelebung … ${Math.ceil(hero.reviveTimer)}s</div>`;
+          }
+        }
+      } else if (selected.type === 'barracks') {
+        const fCost = CONFIG.FOOTMAN.cost;
+        const canAfford = me.gold >= fCost.gold && me.wood >= fCost.wood;
+        html += `<button class="cmd-btn" data-train="footman" data-building="${selected.id}" ${canAfford ? '' : 'disabled'}>Fußsoldat ausbilden <span class="cost">${fCost.gold}g / ${fCost.wood}h</span></button>`;
+      }
+      if (selected.trainQueue && selected.trainQueue.length > 0) {
+        html += `<div class="panel-hint">Ausbildung: ${Math.ceil(selected.trainQueue[0].timer)}s (${selected.trainQueue.length} in Warteschlange)</div>`;
+      }
+      html += '</div>';
+    }
+  }
+
+  panel.innerHTML = html;
+  wireCommandPanel(panel);
 }
 
-// Shop- und Skill-Buttons verdrahten (Skript liegt am Ende von <body>, DOM ist bereit)
-document.querySelectorAll('[data-shop-item]').forEach(btn => {
-  btn.addEventListener('click', () => buyItem(btn.dataset.shopItem));
-});
-document.querySelectorAll('[data-ability]').forEach(btn => {
-  btn.addEventListener('click', () => useAbility(btn.dataset.ability));
-});
+function wireCommandPanel(panel) {
+  panel.querySelectorAll('[data-ability]').forEach(btn => {
+    btn.addEventListener('click', () => useAbility(btn.dataset.ability));
+  });
+  panel.querySelectorAll('[data-place]').forEach(btn => {
+    btn.addEventListener('click', () => { Game.placingBuilding = btn.dataset.place; setStatus('Baustelle platzieren: Klicke auf die Karte (Rechtsklick/Esc zum Abbrechen).'); });
+  });
+  panel.querySelectorAll('[data-train]').forEach(btn => {
+    btn.addEventListener('click', () => Net.sendCommand({ type: 'train', buildingId: btn.dataset.building, unitType: btn.dataset.train }));
+  });
+  const heroCreateBtn = panel.querySelector('[data-hero-create]');
+  if (heroCreateBtn) heroCreateBtn.addEventListener('click', () => Net.sendCommand({ type: 'createHero' }));
+  const heroReviveBtn = panel.querySelector('[data-hero-revive]');
+  if (heroReviveBtn) heroReviveBtn.addEventListener('click', () => Net.sendCommand({ type: 'reviveHero' }));
+}
