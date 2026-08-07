@@ -1,14 +1,12 @@
 {
-  "name": "emberhold-rpg",
-  "version": "3.0.0",
-  "private": true,
-  "description": "Emberhold — Koop-Aufbaustrategie (RTS), Server-Version (WebSocket, Node.js)",
+  "name": "emberhold",
+  "version": "1.0.0",
+  "description": "Emberhold — Koop-Helden-RPG, selbst gehostet (Node.js + WebSocket)",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
   },
   "dependencies": {
-    "express": "^4.19.2",
-    "ws": "^8.18.0"
+    "ws": "^8.18.1"
   }
 }

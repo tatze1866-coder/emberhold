@@ -1,183 +1,152 @@
 // ============================================================
-// Emberhold — server.js
-// Node-Server, der das Spiel autoritativ simuliert und den
-// Zustand per WebSocket an alle Spieler eines Raums sendet.
-// Ersetzt die vorherige Peer-to-Peer-Variante (PeerJS): jetzt
-// läuft ein echter Server, den man z. B. auf Render, Railway,
-// Fly.io oder einem eigenen Root-Server hosten kann.
+// Emberhold — eigener Server (Node.js + WebSocket)
+//
+// Macht zwei Dinge:
+// 1. Liefert die Spieldateien (index.html, style.css, *.js) per HTTP aus.
+// 2. Ist über WebSocket die EINZIGE Instanz, die die Spielsimulation
+//    ausführt (nutzt dieselbe game.js wie der Browser). Alle Clients
+//    (auch der "Host" in der Lobby) sind reine Anzeige-Clients, die
+//    nur Befehle senden und Zustände empfangen.
+//
+// Start:  npm install   (einmalig)
+//         npm start     (oder: node server.js)
+// Dann im Browser http://localhost:3000 öffnen (oder die LAN-IP /
+// öffentliche IP des Rechners, auf dem der Server läuft, für Freunde).
 // ============================================================
 
-const path = require('path');
 const http = require('http');
-const express = require('express');
-const { WebSocketServer, WebSocket } = require('ws');
-
-const { CONFIG, createInitialState, applyCommand, simulateTick } = require('./public/game.js');
+const fs = require('fs');
+const path = require('path');
+const { WebSocketServer } = require('ws');
+const { CONFIG, createInitialState, applyCommand, simulateTick } = require('./game.js');
 
 const PORT = process.env.PORT || 3000;
+const PUBLIC_DIR = __dirname;
 
-const app = express();
-app.use(express.static(path.join(__dirname, 'public')));
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+};
 
-const server = http.createServer(app);
+// ---------------- Statischer Dateiserver ----------------
+
+const server = http.createServer((req, res) => {
+  let reqPath = decodeURIComponent(req.url.split('?')[0]);
+  if (reqPath === '/') reqPath = '/index.html';
+  const filePath = path.normalize(path.join(PUBLIC_DIR, reqPath));
+
+  // Traversal außerhalb des Ordners verhindern
+  if (!filePath.startsWith(PUBLIC_DIR)) { res.writeHead(403); res.end('Verboten'); return; }
+  // server.js & package*.json nicht ausliefern
+  if (/^\/(server\.js|package(-lock)?\.json)$/.test(reqPath)) { res.writeHead(404); res.end('Nicht gefunden'); return; }
+
+  fs.readFile(filePath, (err, data) => {
+    if (err) { res.writeHead(404); res.end('Nicht gefunden'); return; }
+    const ext = path.extname(filePath);
+    res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+    res.end(data);
+  });
+});
+
+// ---------------- WebSocket / Spiel-Autorität ----------------
+
 const wss = new WebSocketServer({ server });
 
-// -------------------- Raumverwaltung --------------------
+let nextPlayerNum = 0;
+const lobby = [];          // [{ id, name, ws }] — Reihenfolge = lobby[0] ist Host
+let gameState = null;
+let gameStarted = false;
+let commandQueue = [];     // [{ playerId, command }]
+let gameLoopTimer = null;
 
-const rooms = new Map(); // code -> room
-
-// Zeichen ohne leicht verwechselbare (I, O, 0, 1)
-const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-function makeRoomCode() {
-  let code;
-  do {
-    code = Array.from({ length: 5 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join('');
-  } while (rooms.has(code));
-  return code;
-}
-
-function makeRoom(code) {
-  const room = {
-    code,
-    players: [],       // [{id, name, ws}]
-    creatorId: null,
-    started: false,
-    state: null,
-    commandQueue: [],
-    tickInterval: null,
-    victorySent: false,
-  };
-  rooms.set(code, room);
-  return room;
-}
-
-function addPlayer(room, ws, name) {
-  const id = 'p' + room.players.length;
-  const player = { id, name: String(name || 'Held').slice(0, 16) || 'Held', ws };
-  room.players.push(player);
-  ws.roomCode = room.code;
-  ws.playerId = id;
-  return player;
-}
-
-function publicPlayerList(room) {
-  return room.players.map(p => ({ id: p.id, name: p.name }));
-}
-
-function broadcast(room, msg) {
+function broadcast(msg) {
   const data = JSON.stringify(msg);
-  for (const p of room.players) {
-    if (p.ws.readyState === WebSocket.OPEN) p.ws.send(data);
-  }
+  wss.clients.forEach(client => { if (client.readyState === client.OPEN) client.send(data); });
 }
 
-function notifyPlayerList(room) {
-  broadcast(room, { type: 'playerList', players: publicPlayerList(room) });
+function broadcastLobby() {
+  broadcast({
+    type: 'playerList',
+    players: lobby.map((p, i) => ({ id: p.id, name: p.name, isHost: i === 0 })),
+  });
 }
 
-function send(ws, msg) {
-  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
-}
+wss.on('connection', (ws) => {
+  let playerId = null;
 
-function startRoom(room) {
-  room.started = true;
-  room.state = createInitialState(publicPlayerList(room));
-  broadcast(room, { type: 'start', players: publicPlayerList(room) });
+  ws.on('message', (raw) => {
+    let msg;
+    try { msg = JSON.parse(raw); } catch { return; }
 
-  room.tickInterval = setInterval(() => {
-    const dt = CONFIG.TICK_MS / 1000;
-    for (const { playerId, command } of room.commandQueue) {
-      applyCommand(room.state, playerId, command);
+    if (msg.type === 'join') {
+      if (gameStarted) {
+        ws.send(JSON.stringify({ type: 'error', message: 'Das Spiel läuft schon — bitte warten, bis eine neue Runde startet.' }));
+        return;
+      }
+      if (lobby.length >= CONFIG.MAX_PLAYERS) {
+        ws.send(JSON.stringify({ type: 'error', message: `Raum ist voll (max. ${CONFIG.MAX_PLAYERS} Spieler).` }));
+        return;
+      }
+      playerId = 'p' + (nextPlayerNum++);
+      const name = String(msg.name || 'Held').trim().slice(0, 16) || 'Held';
+      lobby.push({ id: playerId, name, ws });
+      ws.send(JSON.stringify({ type: 'welcome', playerId, isHost: lobby.length === 1 }));
+      broadcastLobby();
+      console.log(`[+] ${name} (${playerId}) ist beigetreten (${lobby.length} Spieler im Raum)`);
     }
-    room.commandQueue = [];
-    simulateTick(room.state, dt);
-    broadcast(room, { type: 'state', state: room.state });
 
-    if (room.state.victory && !room.victorySent) {
-      room.victorySent = true;
-      broadcast(room, { type: 'victory' });
-      stopRoom(room);
+    else if (msg.type === 'requestStart') {
+      if (gameStarted || !playerId) return;
+      if (lobby[0]?.id !== playerId) return; // nur der Host darf starten
+      if (lobby.length < 1) return;
+      startGame();
+    }
+
+    else if (msg.type === 'input') {
+      if (!gameStarted || !playerId) return;
+      commandQueue.push({ playerId, command: msg.command });
+    }
+  });
+
+  ws.on('close', () => {
+    if (!playerId) return;
+    const idx = lobby.findIndex(p => p.id === playerId);
+    if (idx !== -1) {
+      const [left] = lobby.splice(idx, 1);
+      console.log(`[-] ${left.name} (${playerId}) hat den Raum verlassen`);
+      if (!gameStarted) broadcastLobby();
+    }
+  });
+});
+
+function startGame() {
+  gameStarted = true;
+  gameState = createInitialState(lobby.map(p => ({ id: p.id, name: p.name })));
+  commandQueue = [];
+  broadcast({ type: 'start', players: lobby.map(p => ({ id: p.id, name: p.name })) });
+  console.log(`Spiel gestartet mit ${lobby.length} Held(en).`);
+
+  gameLoopTimer = setInterval(() => {
+    const dt = CONFIG.TICK_MS / 1000;
+    commandQueue.forEach(({ playerId, command }) => applyCommand(gameState, playerId, command));
+    commandQueue = [];
+    simulateTick(gameState, dt);
+    broadcast({ type: 'state', state: gameState });
+
+    if (gameState.victory) {
+      clearInterval(gameLoopTimer);
+      gameLoopTimer = null;
+      broadcast({ type: 'victory' });
+      console.log('Sieg! Der Oger-König wurde besiegt.');
+      // Server läuft weiter, aber die Runde ist vorbei. Für eine neue Runde
+      // muss der Server neu gestartet werden (siehe README).
     }
   }, CONFIG.TICK_MS);
 }
 
-function stopRoom(room) {
-  if (room.tickInterval) {
-    clearInterval(room.tickInterval);
-    room.tickInterval = null;
-  }
-  // Leeren/beendeten Raum nach einer Weile aufräumen
-  setTimeout(() => rooms.delete(room.code), 5 * 60 * 1000);
-}
-
-function handleDisconnect(ws) {
-  const room = rooms.get(ws.roomCode);
-  if (!room) return;
-
-  room.players = room.players.filter(p => p.ws !== ws);
-
-  if (room.players.length === 0) {
-    stopRoom(room);
-    rooms.delete(room.code);
-    return;
-  }
-  // Falls der Raumersteller vor Spielstart geht, rückt der nächste nach
-  if (!room.started && room.creatorId === ws.playerId) {
-    room.creatorId = room.players[0].id;
-  }
-  if (!room.started) notifyPlayerList(room);
-}
-
-// -------------------- WebSocket-Nachrichten --------------------
-
-wss.on('connection', ws => {
-  ws.on('message', raw => {
-    let data;
-    try { data = JSON.parse(raw); } catch { return; }
-    handleMessage(ws, data);
-  });
-  ws.on('close', () => handleDisconnect(ws));
-});
-
-function handleMessage(ws, data) {
-  if (!data || typeof data.type !== 'string') return;
-
-  if (data.type === 'host') {
-    const room = makeRoom(makeRoomCode());
-    const player = addPlayer(room, ws, data.name);
-    room.creatorId = player.id;
-    send(ws, { type: 'hosted', code: room.code, playerId: player.id });
-    notifyPlayerList(room);
-    return;
-  }
-
-  if (data.type === 'join') {
-    const room = rooms.get(String(data.code || '').toUpperCase());
-    if (!room) { send(ws, { type: 'error', message: 'Raum nicht gefunden.' }); return; }
-    if (room.started) { send(ws, { type: 'error', message: 'Das Spiel läuft bereits.' }); return; }
-    if (room.players.length >= CONFIG.MAX_PLAYERS) { send(ws, { type: 'error', message: 'Der Raum ist voll.' }); return; }
-    const player = addPlayer(room, ws, data.name);
-    send(ws, { type: 'joined', code: room.code, playerId: player.id });
-    notifyPlayerList(room);
-    return;
-  }
-
-  // Alles Weitere braucht einen bestehenden Raum
-  const room = rooms.get(ws.roomCode);
-  if (!room) return;
-
-  if (data.type === 'start') {
-    if (room.started || ws.playerId !== room.creatorId) return;
-    startRoom(room);
-    return;
-  }
-
-  if (data.type === 'input') {
-    if (!room.started || !data.command) return;
-    room.commandQueue.push({ playerId: ws.playerId, command: data.command });
-  }
-}
-
 server.listen(PORT, () => {
   console.log(`Emberhold-Server läuft auf http://localhost:${PORT}`);
+  console.log('Für Freunde im selben Netzwerk: deine LAN-IP statt "localhost" verwenden.');
 });

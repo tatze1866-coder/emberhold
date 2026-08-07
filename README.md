@@ -1,109 +1,107 @@
-# Emberhold — Koop-Aufbaustrategie (RTS, Server-Version)
+# Emberhold — Koop-Helden-RPG (eigener Server)
 
-Ein kleines Warcraft-artiges Koop-RTS für den Browser: Jeder Spieler startet
-mit einem **Hauptgebäude und 3 Bauern**, baut eine Wirtschaft auf (Gold +
-Holz), errichtet eine **Kaserne**, bildet Soldaten aus, erstellt **einmalig
-einen Helden**, farmt Monsterlager (Wölfe, Trolle, Oger) für Gold und
-Helden-XP — und stürmt am Ende gemeinsam das Lager des **Oger-Königs**.
+Ein kleines Koop-RPG für den Browser im Stil von Warcraft-3-Heldenkarten,
+stark vereinfacht: Jeder Spieler steuert **einen Helden**, kämpft sich durch
+Monster-Lager (Goblins, Orks, Trolle), sammelt Gold und XP, levelt auf,
+schaltet Fähigkeiten frei — und am Ende besiegt ihr gemeinsam den
+**Oger-König**.
 
-Für 1–4 Spieler im Browser, läuft über einen eigenen **Node-Server**
-(`server.js`, WebSocket, server-autoritativ) — kein Peer-to-Peer.
+Läuft komplett über einen **eigenen Node.js-Server**: du startest den
+Server, deine Freunde öffnen einfach die URL im Browser — kein Beitritts-
+Code, kein Drittanbieter-Signaling-Dienst nötig. Der Server ist die
+alleinige Spiel-Autorität (autoritative Simulation, ca. 10 Ticks/Sekunde).
 
-## Spielprinzip
+## Starten
 
-- Start: **Hauptgebäude** + **3 Bauern**, etwas Startgold und -holz.
-- Bauern **sammeln** Gold (Mine) und Holz (Wald) — Linksklick auf einen
-  Bauern, dann Linksklick auf eine Goldmine oder einen Baum. Der Bauer
-  läuft automatisch zwischen Ressource und Hauptgebäude hin und her.
-- Am **Hauptgebäude** (anklicken): weitere Bauern ausbilden, einmalig
-  einen **Helden erstellen**, und einen gefallenen Helden **wiederbeleben**
-  (kostet Gold + etwas Zeit — kein automatischer Respawn).
-- Ein Bauer kann eine **Kaserne** bauen (Bauer auswählen → „Kaserne bauen“
-  → Klick auf die Karte). Sie hat wie alle Gebäude eigene HP und wird über
-  die Bauzeit hochgezogen, während der Bauer in der Nähe bleibt.
-- An der **Kaserne**: Fußsoldaten ausbilden.
-- **Monsterlager** (Wölfe, Trolle, Oger) sind über die Karte verteilt —
-  greift sie mit Held oder Soldaten an, für Gold und (beim Helden) XP zum
-  Aufleveln. Sie respawnen nach einer Weile.
-- In der Kartenmitte lauert der **Oger-König** als Endgegner — besiegt ihn
-  gemeinsam für den Sieg.
-- Gebäude und Einheiten haben alle Lebenspunkte und können sterben bzw.
-  zerstört werden.
-
-Alle Werte (Kosten, HP, Schaden, Kartenlayout, Lagerpositionen) lassen sich
-in `public/game.js` (`CONFIG`) anpassen.
-
-## Lokal starten
-
-Voraussetzung: [Node.js](https://nodejs.org/) (Version 18 oder neuer).
+Voraussetzung: [Node.js](https://nodejs.org/) (LTS-Version reicht).
 
 ```bash
 npm install
 npm start
 ```
 
-Der Server läuft danach auf `http://localhost:3000`. Öffnet die Adresse in
-mehreren Browser-Tabs/-Fenstern (oder auf mehreren Rechnern im selben Netz
-mit eurer lokalen IP statt `localhost`), um zu mehreren zu spielen.
+Danach im Browser `http://localhost:3000` öffnen. Für Freunde im selben
+WLAN/LAN: deine lokale IP statt `localhost` verwenden, z. B.
+`http://192.168.1.23:3000` (IP mit `ipconfig` / `ifconfig` / `ip addr`
+herausfinden). Für Freunde übers Internet: den Server auf einem kleinen
+VPS deployen (siehe unten) oder Port `3000` in deinem Router auf deinen
+Rechner weiterleiten (Portforwarding) und die öffentliche IP teilen.
 
-Ein Spieler klickt auf **„Spiel erstellen (Host)"** und bekommt einen
-5-stelligen Raum-Code für die anderen. Die anderen klicken auf
-**„Beitreten"** und geben den Code ein. Sobald alle da sind, startet der
-Ersteller mit **„Spiel starten"**.
+## Spielprinzip
 
-## Auf einem echten Server hosten
+- Jeder Spieler startet als Level-1-Held am **Altar** (sichere Zone,
+  respawnt hier auch nach dem Tod).
+- Linksklick auf den Boden: Held bewegt sich dorthin.
+- Linksklick auf ein Monster: Held greift es an (läuft automatisch hin).
+- Tasten **1 / 2 / 3**: Fähigkeiten
+  - **1 – Kraftschlag** (ab Level 1): Burst-Schaden auf das nächste Monster
+    in der Nähe des Mauszeigers.
+  - **2 – Heilung** (ab Level 3): heilt den eigenen Helden.
+  - **3 – Wirbelwind** (ab Level 5): Flächenschaden um den Helden herum.
+- Monster geben beim Tod **XP** (Level-Aufstieg = mehr HP/Mana/Schaden,
+  volle Heilung) und **Gold**.
+- Am Altar könnt ihr mit Gold Tränke oder ein permanentes HP-Amulett kaufen.
+- Stirbt ein Held, respawnt er nach 5 Sekunden am Altar.
+- Ziel: gemeinsam zum Lager des **Oger-Königs** vorstoßen (weit im Osten
+  der Karte) und ihn besiegen — das gewinnt das Spiel für alle Mitspieler.
 
-Da ein echter Node-Prozess läuft (statt reinem statischen Hosting), braucht
-ihr eine Plattform, die dauerhaft laufende Node-Server erlaubt, z. B.
-**Render**, **Railway**, **Fly.io** (Build: `npm install`, Start:
-`npm start`) oder ein eigener (V)Server mit `pm2`/`systemd` + Reverse
-Proxy für HTTPS/WSS. Der Server liest den Port aus `process.env.PORT`
-(Fallback `3000`); über HTTPS verbindet sich der Client automatisch per
-`wss://`. GitHub Pages allein reicht nicht, da es keinen Node-Prozess
-ausführen kann.
+Die Werte lassen sich leicht in `game.js` (`CONFIG`) anpassen — z. B.
+weitere Monster-Typen, andere Fähigkeiten oder ein größeres Lager-Layout.
+`server.js` muss dafür nicht angefasst werden, da es `game.js` direkt
+importiert.
 
-## Architektur
+## Wie der Beitritt funktioniert
+
+1. Wer die Seite zuerst öffnet und einen Namen eingibt, wird automatisch
+   **Host** des Raums (erkennbar am Label „— Host" in der Spielerliste)
+   und sieht den Button „Spiel starten".
+2. Alle anderen sehen „Warte, bis der Host das Spiel startet …".
+3. Sobald der Host startet, beginnt die Simulation auf dem Server und
+   alle Spieler landen gleichzeitig im Spiel.
+4. Der Raum ist auf `CONFIG.MAX_PLAYERS` (Standard: 4) begrenzt.
+
+Für eine **neue Runde** aktuell einfach den Server neu starten
+(`Strg+C`, dann `npm start`) — der Prozess hält bewusst nur eine
+Runde pro Start, das hält den Code einfach.
+
+## Auf einem VPS deployen (optional, für Freunde übers Internet)
+
+Kurzfassung für z. B. einen kleinen Ubuntu-VPS:
+
+```bash
+# Auf dem Server: Node.js installieren, Projekt hochladen, dann:
+npm install
+npm start
+# Läuft standardmäßig auf Port 3000 — ggf. in der Firewall freigeben,
+# oder PORT=80 npm start für Port 80 (dann braucht es meist sudo/root).
+```
+
+Damit der Server auch nach dem Schließen der SSH-Sitzung weiterläuft,
+z. B. mit `pm2`, `tmux`/`screen`, oder als `systemd`-Service starten.
+
+## Technische Hinweise
+
+- **Autorität:** `server.js` führt `simulateTick()`/`applyCommand()` aus
+  derselben `game.js` aus, die auch der Browser zum Zeichnen nutzt. So
+  gibt es nur eine Quelle für die Spielregeln.
+- **Netzwerk:** reines WebSocket (Paket `ws`), kein externer
+  Signaling-/TURN-Dienst nötig — läuft überall dort, wo der Server
+  selbst erreichbar ist.
+- **Trennt sich ein Spieler** mitten im Spiel, bleibt sein Held einfach
+  stehen (keine automatische Host-Migration nötig, da der Server ja
+  weiterläuft). Trennt sich der **Server**, endet die Runde für alle.
+- **Umfang:** bewusst ein kleines Grundgerüst — 1 Heldentyp (alle
+  Spieler identisch, nur durch Level unterschieden), 3 Monster-Typen,
+  1 Boss, 3 Fähigkeiten, 3 Shop-Items. Leicht erweiterbar in `game.js`.
+
+## Dateistruktur
 
 ```
-server.js          Node-Server: WebSocket-Räume, autoritative Simulation, Tick-Loop
-public/
-  index.html         Lobby- und Spiel-UI
-  style.css           Gesamtes Styling
-  game.js              Spielzustand & Simulation (läuft auf Server UND Client),
-                        plus Rendering (nur Client)
-  network.js           WebSocket-Verbindung zum Server, Nachrichtenprotokoll
-  main.js               UI-Verdrahtung: Auswahl, Baumenü, Ausbildung, Klicks
+server.js       Node.js-Server: liefert Dateien aus + führt die Simulation aus
+package.json    Abhängigkeiten (ws) + Start-Skript
+index.html      Lobby- und Spiel-UI
+style.css       Gesamtes Styling
+game.js         Spielzustand, Simulation, Rendering (von Server UND Browser genutzt)
+network.js      WebSocket-Verbindung zum Server, Nachrichtenprotokoll
+main.js         UI-Verdrahtung, Eingabe, HUD
 ```
-
-**Ablauf:** Clients senden nur Befehle (Bewegen, Angreifen, Sammeln, Bauen,
-Ausbilden, Held erstellen/wiederbeleben, Fähigkeit) an den Server. Der
-Server führt `game.js` autoritativ aus (ca. 10 Ticks/Sekunde,
-`CONFIG.TICK_MS`) und sendet den kompletten Spielzustand an alle Spieler im
-Raum zurück. Die Clients zeichnen nur, was der Server schickt.
-
-## Steuerung
-
-- **Linksklick** auf eine eigene Einheit oder ein eigenes Gebäude: auswählen.
-- Mit ausgewählter Einheit: Linksklick auf leeren Boden = bewegen,
-  auf ein Monster = angreifen, auf eine Ressource (nur Bauer) = sammeln.
-- Mit ausgewähltem Bauer: Button „Kaserne bauen“ → Platzierungsmodus →
-  Klick auf die Karte setzt die Baustelle (Rechtsklick oder Esc bricht ab).
-- Mit ausgewähltem Hauptgebäude/Kaserne: Ausbildungs-Buttons im unteren
-  Panel.
-- Mit ausgewähltem Helden: Tasten **1 / 2 / 3** für Fähigkeiten
-  (Kraftschlag, Heilung ab Level 3, Wirbelwind ab Level 5).
-
-## Technische Hinweise & Grenzen
-
-- **Einzelauswahl:** Es kann jeweils nur eine Einheit/ein Gebäude
-  gleichzeitig ausgewählt werden (kein Mehrfach-Select mit Ziehrahmen).
-  Für ein größeres Projekt wäre das der naheliegendste nächste Ausbau.
-- **Keine Wegfindung:** Einheiten laufen geradlinig zum Ziel, ohne
-  Hindernissen (Gebäuden) auszuweichen.
-- **Kein PvP:** Alle Spieler sind kooperativ gegen dieselben Monsterlager
-  unterwegs, es gibt keine Kämpfe zwischen Spielern.
-- **Ein Gebäudetyp zusätzlich zum Hauptgebäude:** aktuell nur die Kaserne
-  baubar — weitere Gebäude/Einheiten lassen sich in `CONFIG.BUILDINGS`
-  bzw. mit eigenen Einheitsobjekten in `public/game.js` ergänzen.
-- **Autorität:** Der Server simuliert alles serverseitig — fällt er aus,
-  endet das laufende Spiel; es gibt keine Persistenz/Speicherstände.
